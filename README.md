@@ -7,8 +7,8 @@ processors, multi-currency money, and an Account Updater simulator. Gateways are
 credentials or proprietary code, and every card number in this repo is synthetic.
 
 > **Status:** core domain model, multi-currency conversion, idempotent charge execution (in-memory and Postgres
-> stores), and the gateway abstraction with two mock processors are in place. The decline-aware retry engine is next.
-> See [ROADMAP.md](ROADMAP.md).
+> stores), the gateway abstraction with two mock processors, and the decline-aware retry engine are in place.
+> Processor fallback with per-processor circuit breakers is next. See [ROADMAP.md](ROADMAP.md).
 
 ## Why
 
@@ -177,7 +177,7 @@ sees only normalized `ChargeResult`s; everything processor-specific lives below 
 | Type | Role |
 |------|------|
 | `PaymentGateway` | One processor connection: `charge(request)` makes **one** attempt and never throws for processor outcomes; `lookup(key)` asks what happened to an earlier attempt without charging. |
-| `ProcessorId` | Slug naming a *connection* (`meridian-us`), the key for future per-processor retry budgets and circuit breakers. |
+| `ProcessorId` | Slug naming a *connection* (`meridian-us`), the key for per-processor circuit breakers and metrics. |
 | `GatewayCapabilities` | Presentment/settlement currencies, card brands and wallets a connection accepts; `supports(request)` lets a router skip guaranteed rejections. |
 | `MockProcessor` | Seeded, thread-safe fake processor (below). |
 | `ProcessorDialect` | A processor's raw decline codes and id formats, and their mapping to the `DeclineReason` taxonomy. |
@@ -223,15 +223,80 @@ waiting exactly the timeout). Design notes:
 - **Raw codes stay in the processor's dialect.** Configs and magic tokens use the processor's own codes, and the
   dialect owns the mapping. A code from the wrong dialect (`"51"` sent to Tessera) normalizes to `Unknown`, which fails
   closed as a hard decline — the safe default for a code an adapter has never seen.
-- **Synchronous for now.** `charge` blocks for the simulated latency through an injectable `Sleeper`, so tests run in
-  microseconds and assert exact waits. Suspend APIs arrive with the coroutines roadmap item.
+- **Synchronous for now.** `charge` blocks for the simulated latency through an injectable `Sleeper` (shared with the
+  retry engine, in `io.github.sidchi.payments.time`), so tests run in microseconds and assert exact waits. Suspend APIs arrive with the coroutines roadmap item.
 - **Reproducible.** One seed drives every draw; the same seed, config and requests give the same results.
+
+## Retry engine
+
+`io.github.sidchi.payments.retry` decides whether, when and under which key to try a charge again.
+
+| Type | Role |
+|------|------|
+| `RetryPolicy` | Maps the last result to a `RetryDecision`: hard declines, `AuthenticationRequired` and `INVALID_REQUEST` stop; soft declines follow a per-reason schedule; processor errors and timeouts back off in milliseconds; 429s get their own backoff. Two run-wide budgets on top: `maxAttempts` requests sent and a `window` from the first attempt. |
+| `Backoff` | `ExponentialBackoff` (capped, with `Jitter.FULL` / `EQUAL` / `NONE`) for failures that clear in seconds; `FixedSchedule` (with a random `spread`) for declines that clear in days. Each knows its own retry cap. |
+| `RetryEngine` | Runs attempts against a `PaymentGateway`. Short waits are slept in-process; long ones return `RetryOutcome.Scheduled` so a job scheduler can resume the run later. |
+| `RetryHistory` | Immutable record of the run (attempts, keys, next attempt time, stop reason). It is all the state a scheduled retry needs to persist. |
+| `RetryKeys` | Same key after a failure, a new derived key (`<key>:retry-n`) after each decline. |
+
+Default schedules (starting points for renewals, not network rules):
+
+| Result | Retries |
+|---|---|
+| `InsufficientFunds` | +1, +3, +5, +7 days (each with up to 2 h of spread) |
+| `DoNotHonor`, `ExceedsLimit` | +1, +3, +7 days |
+| `IssuerUnavailable` | 5 s doubling to 15 min, 5 retries |
+| `ProcessingError` | 1 s doubling to 30 s, 3 retries |
+| `Failed`: 503, timeout, dropped connection | 250 ms doubling to 4 s, 4 retries, full jitter |
+| `Failed`: 429 | 1 s doubling to 8 s, 3 retries, full jitter |
+| hard decline, `AuthenticationRequired`, `INVALID_REQUEST` | none |
+| run-wide | at most 15 requests, all within 30 days of the first |
+
+```kotlin
+val engine = RetryEngine(gateway, RetryPolicy(), maxInlineDelay = Duration.ofSeconds(10))
+
+val history = loadHistory(request) ?: RetryHistory.start(request.idempotencyKey)
+
+when (val outcome = engine.execute(request, history)) {
+    is RetryOutcome.Succeeded -> markPaid(outcome.result.chargeId)
+    is RetryOutcome.Scheduled -> {                                   // e.g. insufficient funds: back in 1 day
+        saveHistory(outcome.history)
+        jobs.schedule(at = outcome.nextAttemptAt) { /* call engine.execute(request, history) again */ }
+    }
+    is RetryOutcome.GaveUp -> when (outcome.reason) {
+        StopReason.HARD_DECLINE -> requestAccountUpdate(request.paymentMethod)   // or stop dunning; see recoveryAction
+        StopReason.AUTHENTICATION_REQUIRED -> emailCustomerToConfirm()
+        else -> stopDunning(outcome.reason)
+    }
+}
+```
+
+Design notes:
+
+- **The key rule is the subtle part.** Processors remember the result of a key, declines included, so re-sending a
+  declined request under the same key replays the old decline without asking the issuer. After a *decline* the engine
+  moves to a derived key; after a *failure* (no issuer answer) it keeps the key, so a retry of a request that did reach
+  the processor resolves to the original charge.
+- **Look up before re-sending an unknown outcome.** After a timeout the engine calls `gateway.lookup(key)` first. If the
+  processor already recorded an approval or decline, that is the answer and nothing is sent; if not, the same key is
+  re-sent. Lookups don't count against `maxAttempts`, which caps requests that reach the network.
+- **Two time scales, one policy.** A 503 is worth retrying 250 ms later; insufficient funds is worth retrying after
+  payday. Instead of two retry systems, every decision is a delay, and `maxInlineDelay` decides whether to sleep or to
+  hand back a `Scheduled` outcome with the history to persist. A resumed run re-checks the budgets (the job may have
+  run days late) and an early trigger returns the same `Scheduled` outcome without calling the processor.
+- **Full jitter by default.** Renewal batches start at the same minute and processor brown-outs fail many calls at once;
+  un-jittered exponential backoff makes all of them retry in lockstep. `FixedSchedule.spread` does the same for
+  day-scale retries. All randomness comes from an injectable `Random`, so schedules are reproducible in tests.
+- **Fail closed.** Unknown decline codes are hard declines, soft reasons without a configured schedule stop with
+  `NO_RETRY_RULE`, and a policy that tries to auto-retry `AuthenticationRequired` is rejected at construction.
+- **Per-attempt idempotency.** Concurrent runs for one business event must still be prevented by the caller, e.g. by
+  wrapping each `execute` in `IdempotentChargeExecutor` under `history.nextKey`; the engine itself holds no locks.
 
 ## Modules
 
 | Module          | Purpose                                                        |
 |-----------------|----------------------------------------------------------------|
-| `payments-core` | Domain model, FX, idempotency, gateway abstraction and mock processors; retry and fallback next (pure Kotlin, JVM, no runtime deps) |
+| `payments-core` | Domain model, FX, idempotency, gateway abstraction and mock processors, retry engine; processor fallback next (pure Kotlin, JVM, no runtime deps) |
 | `payments-idempotency-postgres` | `PostgresIdempotencyStore` + schema migration (`db/migration/V1__create_payment_idempotency_keys.sql`); plain JDBC, bring your own driver and pool |
 
 A sample Ktor service arrives with a later roadmap item.
