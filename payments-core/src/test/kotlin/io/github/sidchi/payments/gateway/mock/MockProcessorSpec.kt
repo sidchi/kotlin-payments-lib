@@ -16,6 +16,7 @@ import io.github.sidchi.payments.fx.RateSnapshot
 import io.github.sidchi.payments.gateway.ProcessorId
 import io.github.sidchi.payments.idempotency.testing.MutableClock
 import io.github.sidchi.payments.idempotency.testing.SampleCharges
+import io.github.sidchi.payments.time.Sleeper
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldContainExactly

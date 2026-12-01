@@ -1,5 +1,6 @@
 package io.github.sidchi.payments.gateway.mock
 
+import io.github.sidchi.payments.time.Sleeper
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.doubles.plusOrMinus

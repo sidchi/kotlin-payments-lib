@@ -1,7 +1,6 @@
 package io.github.sidchi.payments.gateway.mock
 
 import java.time.Duration
-import java.util.concurrent.TimeUnit
 import kotlin.random.Random
 
 /**
@@ -59,25 +58,5 @@ public sealed interface LatencyModel {
 
         override fun sample(random: Random): Duration =
             if (random.nextDouble() < spikeProbability) spike.sample(random) else base.sample(random)
-    }
-}
-
-/**
- * Waits out simulated latency. Production code uses [REAL]; tests pass a recorder so a "3 second timeout" test takes
- * microseconds and can assert exactly how long the gateway would have waited.
- */
-public fun interface Sleeper {
-    /** Blocks the calling thread for [duration]. */
-    public fun sleep(duration: Duration)
-
-    /** Implementations. */
-    public companion object {
-        /** Really sleeps the calling thread. */
-        public val REAL: Sleeper = Sleeper { duration ->
-            if (!duration.isNegative && !duration.isZero) TimeUnit.NANOSECONDS.sleep(duration.toNanos())
-        }
-
-        /** Returns immediately. */
-        public val NONE: Sleeper = Sleeper { }
     }
 }
