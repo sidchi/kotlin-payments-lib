@@ -4,7 +4,7 @@ import io.github.sidchi.payments.domain.DeclineReason
 import io.github.sidchi.payments.domain.IdempotencyKey
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
-import io.kotest.matchers.ints.shouldBeLessThanOrEqualTo
+import io.kotest.matchers.comparables.shouldBeLessThanOrEqualTo
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
 import io.kotest.matchers.string.shouldEndWith
@@ -47,7 +47,7 @@ class RetryHistorySpec : FunSpec({
 
         test("counts consecutive failures since the last issuer answer") {
             runOf(unavailable, unavailable).consecutiveFailures shouldBe 2
-            runOf(unavailable, decline(DeclineReason.DoNotHonor), timeout).consecutiveFailures shouldBe 1
+            runOf(unavailable, decline(DeclineReason.DoNotHonor), timedOut).consecutiveFailures shouldBe 1
             runOf(approve).consecutiveFailures shouldBe 0
         }
 
@@ -63,7 +63,7 @@ class RetryHistorySpec : FunSpec({
         }
 
         test("needs a lookup only after an unknown outcome") {
-            runOf(timeout).needsLookup shouldBe true
+            runOf(timedOut).needsLookup shouldBe true
             runOf(unavailable).needsLookup shouldBe false
             runOf().needsLookup shouldBe false
         }

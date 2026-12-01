@@ -28,7 +28,7 @@ internal fun decline(reason: DeclineReason): Outcome = { key -> ChargeResult.Dec
 internal fun fail(reason: FailureReason): Outcome = { key -> ChargeResult.Failed(key, reason) }
 
 internal val unavailable: Outcome = fail(FailureReason.PROCESSOR_UNAVAILABLE)
-internal val timeout: Outcome = fail(FailureReason.TIMEOUT)
+internal val timedOut: Outcome = fail(FailureReason.TIMEOUT)
 
 /**
  * A run whose attempts produced [outcomes] in order, each under the key [RetryHistory.nextKey] gives it, starting at

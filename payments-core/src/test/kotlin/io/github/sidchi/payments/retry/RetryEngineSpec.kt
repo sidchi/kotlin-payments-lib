@@ -67,7 +67,7 @@ class RetryEngineSpec : FunSpec({
 
     test("after a timeout the charge is looked up, not re-sent, when the processor has it") {
         val clock = MutableClock()
-        val gateway = ScriptedGateway(timeout)
+        val gateway = ScriptedGateway(timedOut)
         gateway.recorded[base] = approve(base)
 
         val outcome = engine(gateway, clock).execute(request)
@@ -82,7 +82,7 @@ class RetryEngineSpec : FunSpec({
 
     test("after a timeout the same key is re-sent when the processor has no record") {
         val clock = MutableClock()
-        val gateway = ScriptedGateway(timeout, approve)
+        val gateway = ScriptedGateway(timedOut, approve)
 
         val outcome = engine(gateway, clock).execute(request)
 
@@ -93,8 +93,8 @@ class RetryEngineSpec : FunSpec({
 
     test("a lookup that itself reports a failure counts as no record") {
         val clock = MutableClock()
-        val gateway = ScriptedGateway(timeout, approve)
-        gateway.recorded[base] = timeout(base)
+        val gateway = ScriptedGateway(timedOut, approve)
+        gateway.recorded[base] = timedOut(base)
 
         engine(gateway, clock).execute(request).shouldBeInstanceOf<RetryOutcome.Succeeded>()
         gateway.charges.size shouldBe 2

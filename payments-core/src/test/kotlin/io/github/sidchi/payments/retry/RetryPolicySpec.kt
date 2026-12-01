@@ -99,7 +99,7 @@ class RetryPolicySpec : FunSpec({
         test("each failure kind gets its category and backoff") {
             decide(runOf(unavailable)) shouldBe
                 RetryDecision.Retry(Duration.ofMillis(100), RetryCategory.TRANSIENT_FAILURE)
-            decide(runOf(timeout)) shouldBe RetryDecision.Retry(Duration.ofMillis(100), RetryCategory.UNKNOWN_OUTCOME)
+            decide(runOf(timedOut)) shouldBe RetryDecision.Retry(Duration.ofMillis(100), RetryCategory.UNKNOWN_OUTCOME)
             decide(runOf(fail(FailureReason.NETWORK_ERROR))).shouldBeInstanceOf<RetryDecision.Retry>()
                 .category shouldBe RetryCategory.UNKNOWN_OUTCOME
             decide(runOf(fail(FailureReason.RATE_LIMITED))) shouldBe
@@ -109,7 +109,7 @@ class RetryPolicySpec : FunSpec({
         test("consecutive failures walk the backoff until it runs out") {
             decide(runOf(unavailable, unavailable)) shouldBe
                 RetryDecision.Retry(Duration.ofMillis(200), RetryCategory.TRANSIENT_FAILURE)
-            decide(runOf(unavailable, timeout, unavailable)) shouldBe
+            decide(runOf(unavailable, timedOut, unavailable)) shouldBe
                 RetryDecision.Retry(Duration.ofMillis(400), RetryCategory.TRANSIENT_FAILURE)
             decide(runOf(unavailable, unavailable, unavailable, unavailable)) shouldBe
                 stop(StopReason.RETRIES_EXHAUSTED)
