@@ -53,11 +53,8 @@ class RetryEngineSpec : FunSpec({
         val clock = MutableClock()
         val sleeper = ClockSleeper(clock)
         val gateway = ScriptedGateway(unavailable, fail(FailureReason.RATE_LIMITED), approve)
-        val policy = RetryPolicy(
-            failureBackoff = fastFailures.failureBackoff,
-            rateLimitBackoff =
-                ExponentialBackoff(Duration.ofSeconds(1), Duration.ofSeconds(8), 3, jitter = Jitter.NONE),
-        )
+        val rateLimits = ExponentialBackoff(Duration.ofSeconds(1), Duration.ofSeconds(8), 3, jitter = Jitter.NONE)
+        val policy = RetryPolicy(failureBackoff = fastFailures.failureBackoff, rateLimitBackoff = rateLimits)
 
         val outcome = engine(gateway, clock, sleeper, policy).execute(request)
 
