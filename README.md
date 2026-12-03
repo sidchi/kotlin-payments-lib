@@ -7,8 +7,8 @@ processors, multi-currency money, and an Account Updater simulator. Gateways are
 credentials or proprietary code, and every card number in this repo is synthetic.
 
 > **Status:** core domain model, multi-currency conversion, idempotent charge execution (in-memory and Postgres
-> stores), the gateway abstraction with two mock processors, and the decline-aware retry engine are in place.
-> Processor fallback with per-processor circuit breakers is next. See [ROADMAP.md](ROADMAP.md).
+> stores), the gateway abstraction with two mock processors, the decline-aware retry engine, and processor fallback
+> with per-processor circuit breakers are in place. The Account Updater simulator is next. See [ROADMAP.md](ROADMAP.md).
 
 ## Why
 
@@ -24,7 +24,7 @@ that would have succeeded an hour later. Recovering those charges safely needs a
 
 This library packages those pieces behind small, testable interfaces.
 
-## Planned architecture
+## Architecture
 
 ```
               ChargeRequest (idempotency key, money, payment method)
@@ -292,11 +292,69 @@ Design notes:
 - **Per-attempt idempotency.** Concurrent runs for one business event must still be prevented by the caller, e.g. by
   wrapping each `execute` in `IdempotentChargeExecutor` under `history.nextKey`; the engine itself holds no locks.
 
+## Processor fallback and circuit breakers
+
+`io.github.sidchi.payments.routing` decides *where* a charge goes; the retry engine still decides *when*.
+`ProcessorRouter` is itself a `PaymentGateway`, so it slots in under `RetryEngine` unchanged.
+
+| Type | Role |
+|------|------|
+| `ProcessorRouter` | Walks processor connections in preference order. Skips those that can't take the request (`GatewayCapabilities`) or whose circuit is open, and cascades to the next on results the `FallbackPolicy` allows. `route(request)` returns a `RoutingOutcome` with every step (attempted or skipped, and why). |
+| `FallbackPolicy` | Which results cascade: 503 / 429 and issuer-path soft declines (`IssuerUnavailable`, `ProcessingError`) by default, at most 2 processors per charge. Refuses unknown outcomes at construction. |
+| `CircuitBreaker` | Count-based closed → open → half-open breaker per `ProcessorId`, with injectable `Clock` and a transition listener. |
+| `CircuitBreakerRegistry` | One breaker per connection, with per-processor config overrides; share one per process. |
+| `RoutePins` | Remembers which processor holds an unresolved (timed-out) attempt for a key; `InMemoryRoutePins` for single-process use. |
+
+| Result at a processor | Router | Breaker |
+|---|---|---|
+| `Approved` | stop | success |
+| any decline | stop, except issuer unavailable / processing error, which cascade | success |
+| `Failed` 503 / 429 | cascade | failure |
+| `Failed` timeout / dropped connection | stop and **pin the key** to this processor | failure |
+| `Failed(INVALID_REQUEST)` | stop | ignored |
+| unsupported currency / brand / wallet | skip, no breaker permit used | — |
+| circuit open | skip | — |
+
+```kotlin
+val breakers = CircuitBreakerRegistry(
+    defaultConfig = CircuitBreakerConfig(failureRateThreshold = 0.5, slidingWindowSize = 20, minimumCalls = 10),
+    listener = { t -> log.warn("circuit ${t.processorId}: ${t.from} -> ${t.to}") },
+)
+val router = ProcessorRouter(listOf(meridianUs, tesseraUs), breakers)   // preference order
+val engine = RetryEngine(router, RetryPolicy())                         // retries go through the router too
+
+val routed = router.route(request)                                      // or engine.execute(request)
+routed.steps  // [Attempted(meridian-us, Failed(PROCESSOR_UNAVAILABLE)), Attempted(tessera-us, Approved(...))]
+```
+
+Design notes:
+
+- **Never move a key that might have charged.** Idempotency keys are unique *per processor*, so sending a timed-out
+  key to a second processor can charge the customer twice. The policy refuses to cascade on unknown outcomes, and the
+  router pins the key to the processor that timed out: later charges and lookups for that key go only there, even
+  once the preferred processor is healthy again, until it returns an approval or decline. If the pinned processor's
+  circuit is open, the router fails fast rather than failing over. Pins must outlive the retry run, so back
+  `RoutePins` with the retry-history store when retries resume in another process.
+- **Declines are processor health successes.** The processor did its job; the issuer said no. Counting declines
+  would let a renewal-day wave of insufficient-funds declines trip a perfectly healthy processor. 429s *do* count:
+  shedding load to another processor is exactly what helps.
+- **Cascade declines sparingly.** Re-sending a declined card through another acquirer is still a re-attempt under
+  card-network retry rules, and the issuer usually answers the same way. Only declines about the *path* to the issuer
+  cascade by default; insufficient funds goes back to the retry engine's day-scale schedule.
+- **Return the most useful result.** When a 503 at the fallback follows an issuer decline at the primary, the router
+  returns the decline, so the retry engine moves to a fresh key and the decline's own backoff instead of hammering
+  the same key.
+- **Permits are generation-stamped.** A slow call started while closed that finishes during half-open is discarded,
+  not counted as a probe; a call that throws frees its probe slot. Open → half-open happens lazily on the clock, so
+  breakers need no background threads.
+- **Capability-aware routing.** An Amex charge on a Meridian outage is not "failed over" to Tessera, which doesn't
+  take Amex: it is skipped (no breaker permit used) and the 503 is returned for the retry engine to back off.
+
 ## Modules
 
 | Module          | Purpose                                                        |
 |-----------------|----------------------------------------------------------------|
-| `payments-core` | Domain model, FX, idempotency, gateway abstraction and mock processors, retry engine; processor fallback next (pure Kotlin, JVM, no runtime deps) |
+| `payments-core` | Domain model, FX, idempotency, gateway abstraction and mock processors, retry engine, processor fallback and circuit breakers (pure Kotlin, JVM, no runtime deps) |
 | `payments-idempotency-postgres` | `PostgresIdempotencyStore` + schema migration (`db/migration/V1__create_payment_idempotency_keys.sql`); plain JDBC, bring your own driver and pool |
 
 A sample Ktor service arrives with a later roadmap item.
