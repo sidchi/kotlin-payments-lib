@@ -46,7 +46,6 @@ public object AccountUpdaterFileFormat {
     private const val INQUIRY_DETAIL_FIELDS = 6
     private const val RESPONSE_DETAIL_FIELDS = 8
     private const val TRAILER_FIELDS = 2
-    private const val REPLACEMENT_START = 4
 
     /** Writes [batch] as an inquiry file. */
     public fun writeInquiry(batch: InquiryBatch): String =
@@ -76,13 +75,19 @@ public object AccountUpdaterFileFormat {
     /** Parses an inquiry file. */
     public fun parseInquiry(text: String): InquiryBatch =
         parseFile(text, INQUIRY_TYPE, INQUIRY_DETAIL_FIELDS, ::InquiryBatch) { f ->
-            InquiryRecord(f[1], TokenizedCard(f[2], parseBrand(f[3]), f[4], CardExpiry.parse(f[5])))
+            val card = TokenizedCard(
+                token = f[Inquiry.TOKEN],
+                brand = parseBrand(f[Inquiry.BRAND]),
+                last4 = f[Inquiry.LAST4],
+                expiry = CardExpiry.parse(f[Inquiry.EXPIRY]),
+            )
+            InquiryRecord(f[Inquiry.REFERENCE], card)
         }
 
     /** Parses a response file. */
     public fun parseResponse(text: String): ResponseBatch =
         parseFile(text, RESPONSE_TYPE, RESPONSE_DETAIL_FIELDS, ::ResponseBatch) { f ->
-            ResponseRecord(merchantReference = f[1], inquiredToken = f[2], update = parseUpdate(f))
+            ResponseRecord(f[Response.REFERENCE], f[Response.INQUIRED_TOKEN], parseUpdate(f))
         }
 
     private fun <T> buildFile(
@@ -118,9 +123,9 @@ public object AccountUpdaterFileFormat {
         if (lines.size < 2) fail(lines.size.coerceAtLeast(1), "a file needs at least a header and a trailer")
 
         val header = parseRecord(lines, 0, "H", HEADER_FIELDS) { f ->
-            require(f[1] == type) { "expected file type $type, was ${f[1]}" }
-            require(f[2] == VERSION.toString()) { "unsupported format version ${f[2]}" }
-            BatchHeader(merchantId = f[3], batchId = f[4], timestamp = Instant.parse(f[5]))
+            require(f[Header.TYPE] == type) { "expected file type $type, was ${f[Header.TYPE]}" }
+            require(f[Header.VERSION] == VERSION.toString()) { "unsupported format version ${f[Header.VERSION]}" }
+            BatchHeader(f[Header.MERCHANT_ID], f[Header.BATCH_ID], Instant.parse(f[Header.TIMESTAMP]))
         }
         val records = (1 until lines.lastIndex).map { index -> parseRecord(lines, index, "D", detailFields, detail) }
         val declared = parseRecord(lines, lines.lastIndex, "T", TRAILER_FIELDS) { f -> f[1].toInt() }
@@ -156,12 +161,44 @@ public object AccountUpdaterFileFormat {
 
     private fun fail(line: Int, message: String): Nothing = throw AccountUpdaterFileException(line, message)
 
+    /** Field positions in a header record. */
+    private object Header {
+        const val TYPE = 1
+        const val VERSION = 2
+        const val MERCHANT_ID = 3
+        const val BATCH_ID = 4
+        const val TIMESTAMP = 5
+    }
+
+    /** Field positions in an inquiry detail record. */
+    private object Inquiry {
+        const val REFERENCE = 1
+        const val TOKEN = 2
+        const val BRAND = 3
+        const val LAST4 = 4
+        const val EXPIRY = 5
+    }
+
+    /** Field positions in a response detail record. */
+    private object Response {
+        const val REFERENCE = 1
+        const val INQUIRED_TOKEN = 2
+        const val CODE = 3
+        const val NEW_TOKEN = 4
+        const val NEW_BRAND = 5
+        const val NEW_LAST4 = 6
+        const val NEW_EXPIRY = 7
+    }
+
     private fun parseBrand(name: String): CardBrand =
         requireNotNull(CardBrand.entries.find { it.name == name }) { "unknown card brand '$name'" }
 
     private fun parseUpdate(f: List<String>): AccountUpdate {
-        val (newToken, newBrand, newLast4, newExpiry) = f.subList(REPLACEMENT_START, RESPONSE_DETAIL_FIELDS)
-        val code = f[3]
+        val newToken = f[Response.NEW_TOKEN]
+        val newBrand = f[Response.NEW_BRAND]
+        val newLast4 = f[Response.NEW_LAST4]
+        val newExpiry = f[Response.NEW_EXPIRY]
+        val code = f[Response.CODE]
         if (code != "A") {
             require(newToken.isEmpty() && newBrand.isEmpty() && newLast4.isEmpty()) {
                 "response code $code must not carry a replacement card"

@@ -130,9 +130,6 @@ public class SimulatedCardNetwork(
         return ChainEnd.Card(current)
     }
 
-    private fun TokenizedCard.withLaterExpiry(candidate: CardExpiry): TokenizedCard =
-        if (candidate.yearMonth.isAfter(expiry.yearMonth)) copy(expiry = candidate) else this
-
     private fun today(): LocalDate = LocalDate.now(clock)
 
     /** Defaults. */
@@ -142,3 +139,6 @@ public class SimulatedCardNetwork(
             setOf(CardBrand.VISA, CardBrand.MASTERCARD, CardBrand.AMEX, CardBrand.DISCOVER)
     }
 }
+
+private fun TokenizedCard.withLaterExpiry(candidate: CardExpiry): TokenizedCard =
+    if (candidate.yearMonth.isAfter(expiry.yearMonth)) copy(expiry = candidate) else this
