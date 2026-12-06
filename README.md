@@ -7,8 +7,9 @@ processors, multi-currency money, and an Account Updater simulator. Gateways are
 credentials or proprietary code, and every card number in this repo is synthetic.
 
 > **Status:** core domain model, multi-currency conversion, idempotent charge execution (in-memory and Postgres
-> stores), the gateway abstraction with two mock processors, the decline-aware retry engine, and processor fallback
-> with per-processor circuit breakers are in place. The Account Updater simulator is next. See [ROADMAP.md](ROADMAP.md).
+> stores), the gateway abstraction with two mock processors, the decline-aware retry engine, processor fallback with
+> per-processor circuit breakers, and the Account Updater simulator are in place. Coroutines and observability are
+> next. See [ROADMAP.md](ROADMAP.md).
 
 ## Why
 
@@ -350,11 +351,78 @@ Design notes:
 - **Capability-aware routing.** An Amex charge on a Meridian outage is not "failed over" to Tessera, which doesn't
   take Amex: it is skipped (no breaker permit used) and the 503 is returned for the retry engine to back off.
 
+## Account Updater
+
+`io.github.sidchi.payments.accountupdater` keeps cards on file current. Card networks run updater services (Visa
+Account Updater, Mastercard Automatic Billing Updater) that tell merchants about reissued, renewed and closed cards
+before the next renewal declines. This package simulates one, batch and real-time, and decides how each answer
+changes the card on file. Formats and codes follow the public concepts, simplified; nothing here is a network spec.
+
+| Type | Role |
+|------|------|
+| `AccountUpdate` | Sealed result per card: `NewAccount` (`A`, replacement card), `NewExpiry` (`E`), `AccountClosed` (`C`), `ContactCardholder` (`Q`), `NoChange` (`V`), `NoMatch` (`N`). |
+| `applyTo(current, inquiredToken)` | Turns an update into a `CardOnFileDecision`: `KeepCharging(card, changed)` or `RequestNewPaymentMethod`. Ignores updates for a card that was already replaced, and expiries that would move backwards. |
+| `InquiryBatch` / `ResponseBatch` | A batch of cards to check (merchant reference + `TokenizedCard`) and the per-card answers; `countsByCode` for batch monitoring. |
+| `AccountUpdaterFileFormat` | Pipe-delimited header / detail / trailer files. Strict: a bad count, unknown code, duplicate reference or anything that looks like a PAN rejects the whole file, with the line number. |
+| `SimulatedCardNetwork` | Synthetic issuer events (`reissue`, `renew`, `close`, `optOut`) with effective dates. Answers inquiries as of a date, following reissue chains; pushes every event to `AccountUpdateListener`s. |
+| `AccountUpdaterSimulator` | Processes an inquiry file into a response file as of a processing time. |
+| `RealTimeAccountUpdater` | On-demand inquiry for one card, e.g. right after an expired-card decline. The network implements it. |
+
+```
+H|AUQ|1|merchant_042|batch-2026-12-01|2026-12-01T02:00:00Z      inquiry: one line per card on file, tokens only
+D|sub_1001|tok_visa_a1|VISA|4242|03/27
+T|1
+
+H|AUR|1|merchant_042|batch-2026-12-01|2026-12-03T05:00:00Z      response: code, then the replacement card if any
+D|sub_1001|tok_visa_a1|A|tok_visa_b7|VISA|8812|09/30
+T|1
+```
+
+```kotlin
+// Nightly: inquire about every card that renews in the next cycle, a few days ahead.
+val inquiry = InquiryBatch(header, dueForRenewal.map { InquiryRecord(it.subscriptionId, it.card) })
+upload(AccountUpdaterFileFormat.writeInquiry(inquiry))
+
+// Later: apply the response.
+AccountUpdaterFileFormat.parseResponse(download()).records.forEach { record ->
+    when (val decision = record.applyTo(cardsOnFile.get(record.merchantReference))) {
+        is CardOnFileDecision.KeepCharging -> if (decision.changed) cardsOnFile.save(record.merchantReference, decision.card)
+        is CardOnFileDecision.RequestNewPaymentMethod -> emailCustomerToUpdateCard(record.merchantReference)
+    }
+}
+
+// Real time: listen for pushes, and inquire after an expired-card decline before giving up.
+network.subscribe { event -> applyPush(event.update.applyTo(cardOnFileFor(event.token), inquiredToken = event.token)) }
+if (outcome is RetryOutcome.GaveUp && lastDecline.recoveryAction == RecoveryAction.UPDATE_PAYMENT_METHOD) {
+    val decision = realTimeUpdater.inquire(card).applyTo(card)   // new card -> new retry run with a new key
+}
+```
+
+Design notes:
+
+- **Tokens in, tokens out.** Real updater files carry card numbers; here the vault is assumed to have done that
+  exchange, so files carry tokens and the PAN guard on `TokenizedCard` rejects anything that looks like a card number,
+  at parse time with the line number (without echoing the digits).
+- **Batch and real time race; the newer card wins.** A batch response is days old by the time it arrives and can
+  describe a card already replaced by a real-time push. Every response says which token it was about, and `applyTo`
+  ignores responses for a token that is no longer on file, even a closure (the *old* number closing after a reissue is
+  routine). Expiries only move forward, so a stale renewal can't shorten a card.
+- **Reject the whole file.** A trailer count mismatch usually means a truncated transfer. Applying the parsed half
+  would leave the rest silently stale, so parsing is all-or-nothing and the file is requested again.
+- **No match is not no change.** `N` means the issuer or brand doesn't participate; it says nothing about the card.
+  Monitoring `countsByCode` per batch shows when match rates drop, which usually means a file or enrolment problem.
+- **A new token is a new charge.** `RequestFingerprint` includes the token, so a charge with a replacement card is a
+  different request: start a new retry run under a new idempotency key rather than re-sending the declined one.
+  A new expiry keeps the token, so it doesn't change the fingerprint.
+- **Simulated issuer chains.** The network follows reissues (`tok_a` → `tok_b` → `tok_c`), applies renewals along the
+  way, and stops at a closure or opt-out; replacement tokens must be new, which keeps chains acyclic. Effective dates
+  let tests submit on the 1st, reissue on the 2nd and process on the 3rd.
+
 ## Modules
 
 | Module          | Purpose                                                        |
 |-----------------|----------------------------------------------------------------|
-| `payments-core` | Domain model, FX, idempotency, gateway abstraction and mock processors, retry engine, processor fallback and circuit breakers (pure Kotlin, JVM, no runtime deps) |
+| `payments-core` | Domain model, FX, idempotency, gateway abstraction and mock processors, retry engine, processor fallback and circuit breakers, Account Updater simulator (pure Kotlin, JVM, no runtime deps) |
 | `payments-idempotency-postgres` | `PostgresIdempotencyStore` + schema migration (`db/migration/V1__create_payment_idempotency_keys.sql`); plain JDBC, bring your own driver and pool |
 
 A sample Ktor service arrives with a later roadmap item.
