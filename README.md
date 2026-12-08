@@ -8,8 +8,8 @@ credentials or proprietary code, and every card number in this repo is synthetic
 
 > **Status:** core domain model, multi-currency conversion, idempotent charge execution (in-memory and Postgres
 > stores), the gateway abstraction with two mock processors, the decline-aware retry engine, processor fallback with
-> per-processor circuit breakers, and the Account Updater simulator are in place. Coroutines and observability are
-> next. See [ROADMAP.md](ROADMAP.md).
+> per-processor circuit breakers, the Account Updater simulator, suspend APIs, and Micrometer/SLF4J observability
+> are in place. A load test against a sample Ktor service is next. See [ROADMAP.md](ROADMAP.md).
 
 ## Why
 
@@ -46,6 +46,8 @@ This library packages those pieces behind small, testable interfaces.
                         Gateway A    Gateway B      (mock processors)
                                    ▲
                  AccountUpdater ───┘  refreshes PAN/expiry before attempts
+
+        every layer ──► PaymentEvent ──► PaymentObserver ──► Micrometer meters, SLF4J logs
 ```
 
 ## Domain model
@@ -418,12 +420,44 @@ Design notes:
   way, and stops at a closure or opt-out; replacement tokens must be new, which keeps chains acyclic. Effective dates
   let tests submit on the 1st, reissue on the 2nd and process on the 3rd.
 
+## Coroutines and observability
+
+`payments-core` offers suspending twins of the gateway and retry engine, and reports what it does as `PaymentEvent`s;
+`payments-observability` turns those events into Micrometer metrics and SLF4J structured logs. Details, metric and
+log-field reference, and alert examples: [docs/observability.md](docs/observability.md).
+
+| Type | Role |
+|------|------|
+| `SuspendPaymentGateway`, `PaymentGateway.asSuspending()` | Suspending gateway contract; adapter that runs a blocking gateway on `Dispatchers.IO`. Charges run `NonCancellable` so a cancelled caller never loses the result of a charge the processor may have approved. |
+| `SuspendRetryEngine` | Same loop as `RetryEngine` (shared `inline` implementation), with `delay()` backoff: cancellable, no parked threads, virtual time in tests. |
+| `PaymentEvent`, `PaymentObserver` | Sealed events (gateway call, retry attempt, retry outcome, route, circuit transition) and a `fun interface` to receive them. Observer exceptions are swallowed. |
+| `gateway.observed(observer)` | Times each charge and lookup per processor connection on a monotonic clock. |
+| `MicrometerPaymentObserver` | Bounded-cardinality meters: gateway latency histograms, retry attempts/backoff/runs, cascades, skips, circuit transitions and state. |
+| `LoggingPaymentObserver` | SLF4J 2 key-value log lines whose fields match the metric tags; WARN for failures, give-ups and open circuits. |
+
+```kotlin
+val observer = PaymentObserver.of(MicrometerPaymentObserver(meterRegistry), LoggingPaymentObserver())
+val router = ProcessorRouter(
+    listOf(meridianUs.observed(observer), tesseraUs.observed(observer)),
+    CircuitBreakerRegistry(listener = observer.asCircuitBreakerListener()),
+    observer = observer,
+)
+val engine = SuspendRetryEngine(router.asSuspending(), RetryPolicy(), observer = observer)
+
+val outcome = engine.execute(request)   // suspends through backoff instead of blocking a thread
+```
+
+A sample Grafana dashboard for these metrics is in
+[`observability/grafana/payments-dashboard.json`](observability/grafana/payments-dashboard.json); a test fails the
+build if it queries a series the observer doesn't emit.
+
 ## Modules
 
 | Module          | Purpose                                                        |
 |-----------------|----------------------------------------------------------------|
-| `payments-core` | Domain model, FX, idempotency, gateway abstraction and mock processors, retry engine, processor fallback and circuit breakers, Account Updater simulator (pure Kotlin, JVM, no runtime deps) |
+| `payments-core` | Domain model, FX, idempotency, gateway abstraction and mock processors, blocking and suspending retry engines, processor fallback and circuit breakers, Account Updater simulator, `PaymentEvent` observer SPI (only runtime dependency: `kotlinx-coroutines-core`) |
 | `payments-idempotency-postgres` | `PostgresIdempotencyStore` + schema migration (`db/migration/V1__create_payment_idempotency_keys.sql`); plain JDBC, bring your own driver and pool |
+| `payments-observability` | `MicrometerPaymentObserver` and `LoggingPaymentObserver` (depends on `micrometer-core` and `slf4j-api`; bring your own registry and logging backend) |
 
 A sample Ktor service arrives with a later roadmap item.
 

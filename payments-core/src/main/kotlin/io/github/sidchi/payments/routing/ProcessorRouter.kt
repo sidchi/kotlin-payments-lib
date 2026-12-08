@@ -7,6 +7,9 @@ import io.github.sidchi.payments.domain.IdempotencyKey
 import io.github.sidchi.payments.gateway.GatewayCapabilities
 import io.github.sidchi.payments.gateway.PaymentGateway
 import io.github.sidchi.payments.gateway.ProcessorId
+import io.github.sidchi.payments.observability.PaymentEvent
+import io.github.sidchi.payments.observability.PaymentObserver
+import io.github.sidchi.payments.observability.emitSafely
 
 /** Why a [ProcessorRouter] passed over a processor without calling it. */
 public enum class SkipReason {
@@ -80,6 +83,9 @@ public data class RoutingOutcome(
  *
  * Every processor gets the caller's key unchanged.
  *
+ * For observability, wrap each route with [io.github.sidchi.payments.observability.observed] (per-processor latency
+ * and outcomes) and pass an [observer] (routing paths, cascades, skips).
+ *
  * Thread-safe when the gateways, [breakers] and [pins] are.
  */
 public class ProcessorRouter(
@@ -90,6 +96,8 @@ public class ProcessorRouter(
     public val policy: FallbackPolicy = FallbackPolicy(),
     private val pins: RoutePins = InMemoryRoutePins(),
     override val processorId: ProcessorId = ProcessorId("router"),
+    /** Receives a [PaymentEvent.Routed] for every [route]; it can't change an outcome. */
+    private val observer: PaymentObserver = PaymentObserver.NONE,
 ) : PaymentGateway {
     /** Processor connections, most preferred first. */
     public val routes: List<PaymentGateway> = routes.toList()
@@ -154,7 +162,7 @@ public class ProcessorRouter(
                 done = !policy.shouldCascade(step.result)
             }
         }
-        return conclude(key, steps)
+        return conclude(key, steps).also { observer.emitSafely(PaymentEvent.Routed(it)) }
     }
 
     /**

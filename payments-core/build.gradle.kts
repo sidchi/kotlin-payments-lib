@@ -28,11 +28,15 @@ kotlin {
 }
 
 dependencies {
+    // Suspend APIs (SuspendPaymentGateway, SuspendRetryEngine) appear in public signatures, hence `api`.
+    api(libs.kotlinx.coroutines.core)
+
     testImplementation(platform(libs.junit.bom))
     testImplementation(libs.junit.jupiter)
     testImplementation(libs.kotest.runner.junit5)
     testImplementation(libs.kotest.assertions.core)
     testImplementation(libs.kotest.property)
+    testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(kotlin("reflect")) // sealed-hierarchy completeness checks
     testRuntimeOnly(libs.junit.platform.launcher)
 
