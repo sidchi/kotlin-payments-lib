@@ -70,6 +70,10 @@ tasks.withType<Detekt>().configureEach {
 
 tasks.test {
     useJUnitPlatform()
+    // DashboardContractSpec checks that every metric the sample Grafana dashboard queries is actually emitted.
+    val dashboard = rootProject.file("observability/grafana/payments-dashboard.json")
+    inputs.file(dashboard)
+    systemProperty("payments.dashboard", dashboard.absolutePath)
     testLogging {
         events("failed", "skipped")
         exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
