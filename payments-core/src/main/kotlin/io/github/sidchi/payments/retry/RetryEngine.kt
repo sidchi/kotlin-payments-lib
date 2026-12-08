@@ -3,6 +3,7 @@ package io.github.sidchi.payments.retry
 import io.github.sidchi.payments.domain.ChargeRequest
 import io.github.sidchi.payments.domain.ChargeResult
 import io.github.sidchi.payments.gateway.PaymentGateway
+import io.github.sidchi.payments.observability.PaymentObserver
 import io.github.sidchi.payments.time.Sleeper
 import java.time.Clock
 import java.time.Duration
@@ -64,22 +65,26 @@ public sealed interface RetryOutcome {
  * Thread-safe: concurrent runs may share one engine. Concurrent runs for the *same* base key must be prevented by the
  * caller, e.g. with [io.github.sidchi.payments.idempotency.IdempotentChargeExecutor] keyed by [RetryHistory.nextKey].
  *
+ * Every attempt is reported to [observer] as a [io.github.sidchi.payments.observability.PaymentEvent.RetryAttempted],
+ * and every [execute] call's outcome as a [io.github.sidchi.payments.observability.PaymentEvent.RetryExecuted].
+ * [SuspendRetryEngine] is the coroutine twin of this class; both run the same loop.
+ *
  * @param random source of jitter; pass a seeded instance for reproducible tests.
+ * @param observer receives retry events for logs and metrics; it can't change an outcome.
  */
+// Seven collaborators, all defaulted; a builder would add API surface without making call sites clearer.
+@Suppress("LongParameterList")
 public class RetryEngine(
     private val gateway: PaymentGateway,
-    private val policy: RetryPolicy = RetryPolicy(),
-    private val clock: Clock = Clock.systemUTC(),
+    policy: RetryPolicy = RetryPolicy(),
+    clock: Clock = Clock.systemUTC(),
     private val sleeper: Sleeper = Sleeper.REAL,
     /** Longest delay waited out in-process; anything longer is returned as [RetryOutcome.Scheduled]. */
     public val maxInlineDelay: Duration = DEFAULT_MAX_INLINE_DELAY,
-    private val random: Random = Random.Default,
+    random: Random = Random.Default,
+    observer: PaymentObserver = PaymentObserver.NONE,
 ) {
-    private val randomLock = Any()
-
-    init {
-        require(!maxInlineDelay.isNegative) { "maxInlineDelay must not be negative, was $maxInlineDelay" }
-    }
+    private val loop = RetryLoop(policy, clock, maxInlineDelay, random, observer)
 
     /**
      * Attempts [request] (whose key is the run's base key), retrying until it is approved, the policy gives up, or the
@@ -90,70 +95,13 @@ public class RetryEngine(
     public fun execute(
         request: ChargeRequest,
         history: RetryHistory = RetryHistory.start(request.idempotencyKey),
-    ): RetryOutcome {
-        require(history.baseKey == request.idempotencyKey) {
-            "History is for '${history.baseKey}' but the request's key is '${request.idempotencyKey}'"
-        }
-        check(!history.isFinished) { "The run for '${history.baseKey}' already stopped: ${history.stopReason}" }
-        return resumeBlocker(history) ?: runAttempts(request, history)
-    }
-
-    /** An outcome that ends a resumed run before it attempts anything, or `null` to proceed. */
-    private fun resumeBlocker(history: RetryHistory): RetryOutcome? {
-        val last = history.lastResult ?: return null
-        val now = clock.instant()
-        val notBefore = history.nextAttemptAt
-        val exhausted = policy.budgetExhausted(history, now)
-        return when {
-            notBefore != null && now.isBefore(notBefore) -> RetryOutcome.Scheduled(last, notBefore, history)
-            exhausted != null -> RetryOutcome.GaveUp(last, exhausted, history.stopped(exhausted))
-            else -> null
-        }
-    }
-
-    private fun runAttempts(request: ChargeRequest, start: RetryHistory): RetryOutcome {
-        var history = start
-        while (true) {
-            history = history.plus(attempt(request, history))
-            val decision = synchronized(randomLock) { policy.decide(history, clock.instant(), random) }
-            when (decision) {
-                is RetryDecision.Stop -> return stop(history, decision.reason)
-                is RetryDecision.Retry -> {
-                    if (decision.delay > maxInlineDelay) {
-                        val at = clock.instant().plus(decision.delay)
-                        return RetryOutcome.Scheduled(checkNotNull(history.lastResult), at, history.scheduled(at))
-                    }
-                    sleeper.sleep(decision.delay)
-                }
-            }
-        }
-    }
-
-    private fun attempt(request: ChargeRequest, history: RetryHistory): Attempt {
-        val number = history.attempts.size + 1
-        val key = history.nextKey
-        val startedAt = clock.instant()
-        // Only a decision recorded by the processor resolves an unknown outcome; anything else means "re-send".
-        val recorded = if (history.needsLookup) {
-            gateway.lookup(key)?.takeIf { it !is ChargeResult.Failed }
-        } else {
-            null
-        }
-        return if (recorded != null) {
-            Attempt(number, key, startedAt, recorded, AttemptSource.LOOKUP)
-        } else {
-            val attemptRequest = if (key == request.idempotencyKey) request else request.copy(idempotencyKey = key)
-            Attempt(number, key, startedAt, gateway.charge(attemptRequest), AttemptSource.CHARGE)
-        }
-    }
-
-    private fun stop(history: RetryHistory, reason: StopReason): RetryOutcome {
-        val stopped = history.stopped(reason)
-        return when (val result = checkNotNull(history.lastResult)) {
-            is ChargeResult.Approved -> RetryOutcome.Succeeded(result, stopped)
-            else -> RetryOutcome.GaveUp(result, reason, stopped)
-        }
-    }
+    ): RetryOutcome = loop.execute(
+        request,
+        history,
+        lookup = gateway::lookup,
+        charge = gateway::charge,
+        wait = sleeper::sleep,
+    )
 
     /** Defaults. */
     public companion object {
