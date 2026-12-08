@@ -38,8 +38,9 @@ private fun capture(level: Level = Level.DEBUG): Pair<LoggingPaymentObserver, Li
     return LoggingPaymentObserver(logger) to appender
 }
 
-private val ILoggingEvent.fields: Map<String, Any?>
-    get() = keyValuePairList.orEmpty().associate { it.key to it.value }
+// Logback keeps SLF4J 2 fluent-API pairs on the event; every pair this observer adds has a non-null value.
+private val ILoggingEvent.fields: Map<String, Any>
+    get() = keyValuePairs.orEmpty().associate { pair -> pair.key to checkNotNull(pair.value) }
 
 class LoggingPaymentObserverSpec : FunSpec({
     val request = SampleCharges.request()
