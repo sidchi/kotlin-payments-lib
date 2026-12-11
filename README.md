@@ -9,7 +9,8 @@ credentials or proprietary code, and every card number in this repo is synthetic
 > **Status:** core domain model, multi-currency conversion, idempotent charge execution (in-memory and Postgres
 > stores), the gateway abstraction with two mock processors, the decline-aware retry engine, processor fallback with
 > per-processor circuit breakers, the Account Updater simulator, suspend APIs, and Micrometer/SLF4J observability
-> are in place. A load test against a sample Ktor service is next. See [ROADMAP.md](ROADMAP.md).
+> are in place, with a sample Ktor service and a k6 load test. API docs, a design write-up and a v1.0 release are next.
+> See [ROADMAP.md](ROADMAP.md).
 
 ## Why
 
@@ -451,15 +452,31 @@ A sample Grafana dashboard for these metrics is in
 [`observability/grafana/payments-dashboard.json`](observability/grafana/payments-dashboard.json); a test fails the
 build if it queries a series the observer doesn't emit.
 
+## Sample service and load test
+
+`payments-sample-service` is a small Ktor service over the library: `POST /v1/charges` with an `Idempotency-Key`
+header runs the idempotency lease and the processor router against two mock processors, and `GET /metrics` serves the
+meters the sample Grafana dashboard reads. It has no authentication and binds to loopback by default.
+
+```bash
+./gradlew :payments-sample-service:run
+
+curl -i http://127.0.0.1:8080/v1/charges \
+  -H 'Content-Type: application/json' -H 'Idempotency-Key: sub_123:renewal:2026-12' \
+  -d '{"amountMinor":1999,"currency":"USD","customerId":"cus_123",
+       "card":{"token":"tok_synthetic_visa","brand":"visa","last4":"4242","expiry":"12/29"}}'
+```
+
+`./loadtest/run.sh` drives it with k6. Method, results and what they say about thread sizing are in
+[docs/load-testing.md](docs/load-testing.md).
+
 ## Modules
 
 | Module          | Purpose                                                        |
 |-----------------|----------------------------------------------------------------|
 | `payments-core` | Domain model, FX, idempotency, gateway abstraction and mock processors, blocking and suspending retry engines, processor fallback and circuit breakers, Account Updater simulator, `PaymentEvent` observer SPI (only runtime dependency: `kotlinx-coroutines-core`) |
 | `payments-idempotency-postgres` | `PostgresIdempotencyStore` + schema migration (`db/migration/V1__create_payment_idempotency_keys.sql`); plain JDBC, bring your own driver and pool |
-| `payments-observability` | `MicrometerPaymentObserver` and `LoggingPaymentObserver` (depends on `micrometer-core` and `slf4j-api`; bring your own registry and logging backend) |
-
-A sample Ktor service arrives with a later roadmap item.
+| `payments-observability` | `MicrometerPaymentObserver` and `LoggingPaymentObserver` (depends on `micrometer-core` and `slf4j-api`; bring your own registry and logging backend) || `payments-sample-service` | Sample Ktor service used as the load-test target; not part of the library |
 
 ## Build
 
