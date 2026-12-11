@@ -1,0 +1,56 @@
+name: Load test
+
+# On demand, and on pull requests that change the load test or the service it drives. Not part of CI: latency on a
+# shared runner is too noisy to gate every change on.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "loadtest/**"
+      - "payments-sample-service/**"
+      - ".github/workflows/load-test.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: load-test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  load-test:
+    name: k6 against the sample service
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Run the load test
+        run: ./loadtest/run.sh
+
+      # Annotations and the job summary make the numbers readable without downloading anything.
+      - name: Publish results
+        if: always()
+        run: |
+          [ -f build/load-test/results.md ] || exit 0
+          {
+            echo "## Load test on $(nproc) vCPU"
+            cat build/load-test/results.md
+          } >> "$GITHUB_STEP_SUMMARY"
+          tail -n +3 build/load-test/results.md | while read -r row; do
+            echo "::notice title=load-test ($(nproc) vCPU)::$row"
+          done
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: load-test-results
+          path: build/load-test/results.md
+          if-no-files-found: ignore
