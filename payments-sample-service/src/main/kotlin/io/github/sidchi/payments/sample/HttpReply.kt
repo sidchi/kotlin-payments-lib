@@ -7,6 +7,8 @@ import io.ktor.http.HttpStatusCode
 import java.time.Duration
 import java.time.Instant
 
+private const val MILLIS_TO_ROUND_UP = 999L
+
 /** An [IdempotentOutcome] expressed in HTTP. */
 internal data class HttpReply(
     val status: HttpStatusCode,
@@ -51,4 +53,4 @@ private fun ChargeResult.toHttpReply(): HttpReply = when (this) {
 
 /** Rounded up, and at least 1, so a client that obeys it doesn't come back too early. */
 private fun wholeSecondsBetween(from: Instant, to: Instant): Long =
-    Duration.between(from, to).plusMillis(999).seconds.coerceAtLeast(1)
+    Duration.between(from, to).plusMillis(MILLIS_TO_ROUND_UP).seconds.coerceAtLeast(1)
