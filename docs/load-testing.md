@@ -39,7 +39,42 @@ measurements with those figures: the difference is what the service and the mach
 
 ## Results
 
-Not recorded yet: the first run of the **Load test** workflow is still in progress.
+Measured on 2026-12-11 on a GitHub-hosted `ubuntu-latest` runner (4 vCPU) with Temurin 21, a 1 GB heap and
+k6 1.0.0, at commit `ec9dec4`
+([run](https://github.com/sidchi/kotlin-payments-lib/actions/runs/48781382017)). "Offered" counts new charges;
+"Requests/s" is higher because it includes replays and duplicates.
+
+| Scenario | Offered | Requests/s | p50 | p95 | p99 | max | replay p99 | 503 | unexpected | dropped |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 256 threads | 1000/s | 1146/s | 82 ms | 119 ms | 555 ms | 855 ms | 1 ms | 0.26% | 0.00% | 0 |
+| 64 threads | 1000/s | 779/s | 1913 ms | 2009 ms | 2370 ms | 2728 ms | 1918 ms | 0.33% | 0.00% | 13142 |
+| 256 threads, double load | 2000/s | 2297/s | 82 ms | 119 ms | 550 ms | 880 ms | 3 ms | 0.32% | 0.00% | 26 |
+
+Every correctness check passed in all three scenarios, including the overloaded one: no replay returned a different
+charge and no concurrent duplicate created a second one.
+
+## Reading them
+
+**The latency is the processors'.** At 256 threads the measured p50, p95 and p99 (82 / 119 / 555 ms) sit on the
+model's own 81 / 118 / 550 ms, at both 1,000 and 2,000 new charges per second. What the lease, router, metrics and HTTP
+layer add is too small to separate from the model at millisecond resolution.
+
+**Thread count is the capacity limit.** A charge holds a thread for about 90 ms, so 64 threads (the default size of
+`Dispatchers.IO`) can finish only about 64 / 0.09 = 710 charges per second. Offered 1,000, the service completed
+roughly 680 (779 requests/s including replays and duplicates), the p50 went from 82 ms to 1.9 s, and k6 hit its cap of
+1,500 virtual users and could not start 13,142 iterations. The latencies in that row are a floor: with no cap on the
+load generator, the queue would have kept growing. By the same arithmetic 256 threads run out at about 2,800 charges
+per second; this test did not push that far.
+
+**Replays queue too.** A replay never calls a processor and normally takes about 1 ms, but under overload its p99 was
+1.9 s, because it waits for the same threads as new charges. A client retrying because the service is slow therefore
+gets no quick answer. Giving key lookups their own dispatcher would fix that, at the cost of a second pool to size.
+
+**A capability gap, found by the load test.** The first run failed its error threshold: about 0.3% of requests got a
+503. The primary rejects 1% of calls, which should cascade, but Tessera does not settle in GBP, so the third of traffic
+that is GBP has only one route. The router was behaving correctly and the threshold was wrong. The script now reports
+503s separately and asserts that every one of them is a GBP charge. In production, this is the argument for checking
+that each currency you sell in has at least two processors.
 
 ## What these numbers are not
 

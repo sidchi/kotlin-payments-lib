@@ -467,7 +467,9 @@ curl -i http://127.0.0.1:8080/v1/charges \
        "card":{"token":"tok_synthetic_visa","brand":"visa","last4":"4242","expiry":"12/29"}}'
 ```
 
-`./loadtest/run.sh` drives it with k6. Method, results and what they say about thread sizing are in
+`./loadtest/run.sh` drives it with k6. On a 4 vCPU CI runner with 256 charge threads, 1,000 new charges per second ran
+at a p99 of 555 ms, of which the mock processors' latency model alone accounts for about 550 ms. With 64 threads the
+same load saturates the service. Method, full results and their limits are in
 [docs/load-testing.md](docs/load-testing.md).
 
 ## Modules
