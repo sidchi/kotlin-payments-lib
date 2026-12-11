@@ -21,10 +21,12 @@ const DUPLICATE_SHARE = 0.05; // two identical requests at once (a double click)
 const newChargeMs = new Trend('new_charge_ms', true);
 const replayMs = new Trend('replay_ms', true);
 const completed = new Counter('completed_in_window');
+const unavailable = new Rate('unavailable_status');
 const unexpected = new Rate('unexpected_status');
 
-// 202 (unknown outcome) and 409 (duplicate in flight) are correct answers, not errors.
-http.setResponseCallback(http.expectedStatuses(200, 202, 409));
+// 202 (unknown outcome), 409 (duplicate in flight) and 503 (no processor could take it) are correct answers.
+const EXPECTED = [200, 202, 409, 503];
+http.setResponseCallback(http.expectedStatuses(...EXPECTED));
 
 const arrivals = (duration, startTime) => ({
   executor: 'constant-arrival-rate',
@@ -42,7 +44,9 @@ const thresholds = {
   'new_charge_ms{scenario:steady}': [STRICT ? 'p(99)<1000' : 'max>=0'],
   'replay_ms{scenario:steady}': ['max>=0'],
   'completed_in_window{scenario:steady}': ['count>0'],
-  'unexpected_status{scenario:steady}': [STRICT ? 'rate<0.001' : 'rate>=0'],
+  // Only GBP lacks a fallback (see below), so about a third of the primary's 1% of 503s reach the client.
+  'unavailable_status{scenario:steady}': [STRICT ? 'rate<0.006' : 'rate>=0'],
+  'unexpected_status{scenario:steady}': ['rate==0'],
   'dropped_iterations{scenario:steady}': [STRICT ? 'count==0' : 'count>=0'],
 };
 
@@ -64,12 +68,14 @@ export function setup() {
 function chargeRequest(key) {
   const currencies = ['USD', 'EUR', 'GBP'];
   const n = exec.scenario.iterationInTest;
+  const currency = currencies[n % currencies.length];
   return {
+    currency,
     method: 'POST',
     url: `${BASE_URL}/v1/charges`,
     body: JSON.stringify({
       amountMinor: 500 + (n % 5000),
-      currency: currencies[n % currencies.length],
+      currency,
       customerId: `cus_synthetic_${n % 10000}`,
       card: { token: `tok_synthetic_${n % 10000}`, brand: n % 2 ? 'visa' : 'mastercard', last4: '4242', expiry: '12/29' },
     }),
@@ -77,8 +83,11 @@ function chargeRequest(key) {
   };
 }
 
-function record(response) {
-  unexpected.add(![200, 202, 409].includes(response.status));
+function record(response, currency) {
+  unavailable.add(response.status === 503);
+  unexpected.add(!EXPECTED.includes(response.status));
+  // Tessera doesn't settle in GBP, so only a GBP charge has nowhere to go when the primary answers 503.
+  check(response, { 'a 503 only happens where there is no fallback': (r) => r.status !== 503 || currency === 'GBP' });
   if (Date.now() - exec.scenario.startTime <= (exec.scenario.name === 'steady' ? DURATION_S : WARMUP_S) * 1000) {
     completed.add(1);
   }
@@ -94,7 +103,7 @@ export default function (data) {
 
   if (roll < DUPLICATE_SHARE) {
     const [a, b] = http.batch([request, request]);
-    [a, b].forEach(record);
+    [a, b].forEach((response) => record(response, request.currency));
     check([a, b], {
       'concurrent duplicates never create two charges': ([x, y]) =>
         x.status !== 200 || y.status !== 200 || chargeId(x) === chargeId(y),
@@ -103,12 +112,12 @@ export default function (data) {
   }
 
   const first = send(request);
-  record(first);
+  record(first, request.currency);
   newChargeMs.add(first.timings.duration);
 
   if (roll < DUPLICATE_SHARE + REPLAY_SHARE && first.status === 200) {
     const again = send(request);
-    record(again);
+    record(again, request.currency);
     replayMs.add(again.timings.duration);
     check(again, {
       'a replay is marked as one': (r) => r.headers['Idempotent-Replayed'] === 'true',
@@ -121,6 +130,7 @@ export function handleSummary(data) {
   const values = (name) => (data.metrics[`${name}{scenario:steady}`] || { values: {} }).values;
   const ms = (v) => (v === undefined ? '-' : `${v.toFixed(0)} ms`);
   const latency = values('new_charge_ms');
+  const percent = (name) => `${((values(name).rate || 0) * 100).toFixed(2)}%`;
   const row = [
     LABEL,
     `${RATE}/s`,
@@ -130,7 +140,8 @@ export function handleSummary(data) {
     ms(latency['p(99)']),
     ms(latency.max),
     ms(values('replay_ms')['p(99)']),
-    `${((values('unexpected_status').rate || 0) * 100).toFixed(2)}%`,
+    percent('unavailable_status'),
+    percent('unexpected_status'),
     `${values('dropped_iterations').count || 0}`,
   ];
   const checks = data.metrics.checks.values;

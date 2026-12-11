@@ -61,8 +61,8 @@ scenario() {
 }
 
 {
-  echo "| Scenario | Offered | Requests/s | p50 | p95 | p99 | max | replay p99 | unexpected | dropped |"
-  echo "|---|---|---|---|---|---|---|---|---|---|"
+  echo "| Scenario | Offered | Requests/s | p50 | p95 | p99 | max | replay p99 | 503 | unexpected | dropped |"
+  echo "|---|---|---|---|---|---|---|---|---|---|---|"
 } >"$OUT/results.md"
 FAILED=()
 
