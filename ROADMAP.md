@@ -9,5 +9,5 @@ A Kotlin library for resilient recurring payments: idempotent charges, retry/fal
 - [x] 7. Processor fallback / cascading: route to secondary processor on eligible failures, circuit breaker per processor
 - [x] 8. Account Updater simulator: batch file in/out (updated PAN/expiry, closed account, contact cardholder) plus a real-time update hook
 - [x] 9. Coroutines + observability: suspend APIs, structured logging, Micrometer metrics, sample Grafana dashboard JSON
-- [ ] 10. Load test: Gatling or k6 against a sample Ktor service, documented throughput and p99 results
+- [x] 10. Load test: Gatling or k6 against a sample Ktor service, documented throughput and p99 results
 - [ ] 11. Polish: KDoc site, usage examples, design doc on retry/fallback trade-offs, publish to GitHub Packages, v1.0 release
