@@ -6,11 +6,41 @@ A Kotlin library for **resilient recurring payments**: idempotent charges, decli
 processors, multi-currency money, and an Account Updater simulator. Gateways are mocked; there are no real processor
 credentials or proprietary code, and every card number in this repo is synthetic.
 
-> **Status:** core domain model, multi-currency conversion, idempotent charge execution (in-memory and Postgres
+> **Status:** v1.0. Core domain model, multi-currency conversion, idempotent charge execution (in-memory and Postgres
 > stores), the gateway abstraction with two mock processors, the decline-aware retry engine, processor fallback with
-> per-processor circuit breakers, the Account Updater simulator, suspend APIs, and Micrometer/SLF4J observability
-> are in place, with a sample Ktor service and a k6 load test. API docs, a design write-up and a v1.0 release are next.
-> See [ROADMAP.md](ROADMAP.md).
+> per-processor circuit breakers, the Account Updater simulator, suspend APIs, and Micrometer/SLF4J observability,
+> with a sample Ktor service, a k6 load test, API docs and a design write-up. See [CHANGELOG.md](CHANGELOG.md) and
+> [ROADMAP.md](ROADMAP.md).
+
+- **API docs (KDoc):** https://sidchi.github.io/kotlin-payments-lib/
+- **Design write-up:** [docs/retry-fallback-design.md](docs/retry-fallback-design.md), on why retry, routing and
+  idempotency are separate layers and what each trade-off costs.
+- **Runnable examples:** [`payments-examples`](payments-examples/src/main/kotlin/io/github/sidchi/payments/examples),
+  compiled and tested in CI.
+
+## Install
+
+Artifacts are published to GitHub Packages, which requires a token with `read:packages` even for public packages:
+
+```kotlin
+// build.gradle.kts
+repositories {
+    mavenCentral()
+    maven {
+        url = uri("https://maven.pkg.github.com/sidchi/kotlin-payments-lib")
+        credentials {
+            username = providers.gradleProperty("gpr.user").orNull ?: System.getenv("GITHUB_ACTOR")
+            password = providers.gradleProperty("gpr.token").orNull ?: System.getenv("GITHUB_TOKEN")
+        }
+    }
+}
+
+dependencies {
+    implementation("io.github.sidchi:payments-core:1.0.0")
+    implementation("io.github.sidchi:payments-idempotency-postgres:1.0.0")   // optional
+    implementation("io.github.sidchi:payments-observability:1.0.0")          // optional
+}
+```
 
 ## Why
 
@@ -478,7 +508,9 @@ same load saturates the service. Method, full results and their limits are in
 |-----------------|----------------------------------------------------------------|
 | `payments-core` | Domain model, FX, idempotency, gateway abstraction and mock processors, blocking and suspending retry engines, processor fallback and circuit breakers, Account Updater simulator, `PaymentEvent` observer SPI (only runtime dependency: `kotlinx-coroutines-core`) |
 | `payments-idempotency-postgres` | `PostgresIdempotencyStore` + schema migration (`db/migration/V1__create_payment_idempotency_keys.sql`); plain JDBC, bring your own driver and pool |
-| `payments-observability` | `MicrometerPaymentObserver` and `LoggingPaymentObserver` (depends on `micrometer-core` and `slf4j-api`; bring your own registry and logging backend) || `payments-sample-service` | Sample Ktor service used as the load-test target; not part of the library |
+| `payments-observability` | `MicrometerPaymentObserver` and `LoggingPaymentObserver` (depends on `micrometer-core` and `slf4j-api`; bring your own registry and logging backend) |
+| `payments-examples` | Runnable usage examples (router cascade, idempotent replay, dunning, FX), tested in CI; not published |
+| `payments-sample-service` | Sample Ktor service used as the load-test target; not part of the library |
 
 ## Build
 
@@ -499,6 +531,17 @@ docker run --rm -d -p 5432:5432 -e POSTGRES_PASSWORD=payments -e POSTGRES_USER=p
 PAYMENTS_TEST_POSTGRES_URL='jdbc:postgresql://localhost:5432/payments_test?user=payments&password=payments' \
   ./gradlew :payments-idempotency-postgres:test
 ```
+
+## API docs and releases
+
+```bash
+./gradlew dokkaGeneratePublicationHtml   # one KDoc site for the three library modules -> build/dokka/html
+```
+
+The `API docs` workflow builds the site on every pull request and publishes it to GitHub Pages from `main`
+(Settings → Pages → Source: GitHub Actions). Pushing a tag such as `v1.0.0` runs the `Release` workflow: it checks that
+the tag matches `version` in `gradle.properties`, runs the full build, publishes the three library modules to GitHub
+Packages and creates the GitHub release.
 
 ## Tooling
 

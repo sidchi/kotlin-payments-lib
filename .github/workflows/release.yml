@@ -1,0 +1,65 @@
+name: Release
+
+# Push a tag such as v1.0.0 to publish the three library modules to GitHub Packages and create a GitHub release.
+# The tag must match `version` in gradle.properties; the full build and test suite runs first.
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  release:
+    name: Build, publish and release
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: payments
+          POSTGRES_PASSWORD: payments
+          POSTGRES_DB: payments_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U payments -d payments_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PAYMENTS_TEST_POSTGRES_URL: jdbc:postgresql://localhost:5432/payments_test?user=payments&password=payments
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check that the tag matches the project version
+        run: |
+          project_version="$(sed -n 's/^version=//p' gradle.properties)"
+          if [ "${GITHUB_REF_NAME}" != "v${project_version}" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} does not match version ${project_version} in gradle.properties"
+            exit 1
+          fi
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Build and test
+        run: ./gradlew build --stacktrace
+
+      - name: Publish to GitHub Packages
+        run: ./gradlew publish --stacktrace
+        env:
+          GITHUB_ACTOR: ${{ github.actor }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create the GitHub release
+        run: gh release create "${GITHUB_REF_NAME}" --title "${GITHUB_REF_NAME}" --generate-notes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
