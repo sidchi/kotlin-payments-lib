@@ -1,0 +1,55 @@
+name: API docs
+
+# Builds the KDoc site on every pull request (so a broken doc comment fails review) and publishes it to GitHub Pages
+# from main. Pages must be enabled once under Settings -> Pages -> Source: GitHub Actions.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build API docs
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      # One site for payments-core, payments-idempotency-postgres and payments-observability.
+      - name: Generate KDoc
+        run: ./gradlew dokkaGeneratePublicationHtml --stacktrace
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: build/dokka/html
+
+  deploy:
+    name: Deploy to GitHub Pages
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    # Stays green until Pages is enabled for the repository; the docs themselves are verified by the build job.
+    continue-on-error: true
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

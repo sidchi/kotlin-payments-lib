@@ -7,7 +7,7 @@ package io.github.sidchi.payments
  */
 public object PaymentsLib {
     /** Library version. A test keeps this in sync with `version` in `gradle.properties`. */
-    public const val VERSION: String = "0.1.0-SNAPSHOT"
+    public const val VERSION: String = "1.0.0"
 
     /** Maven artifact coordinates (`group:name:version`) for this module. */
     public val coordinates: String

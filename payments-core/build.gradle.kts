@@ -4,6 +4,7 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 plugins {
     alias(libs.plugins.kotlin.jvm)
     alias(libs.plugins.detekt)
+    alias(libs.plugins.dokka)
     `java-library`
     // Shares the IdempotencyStore contract suite and sample data with store modules (e.g. Postgres).
     `java-test-fixtures`
@@ -46,6 +47,17 @@ dependencies {
     detektPlugins(libs.detekt.formatting)
 }
 
+dokka {
+    moduleName.set("payments-core")
+    dokkaSourceSets.configureEach {
+        sourceLink {
+            localDirectory.set(file("src/main/kotlin"))
+            remoteUrl("https://github.com/sidchi/kotlin-payments-lib/blob/main/payments-core/src/main/kotlin")
+            remoteLineSuffix.set("#L")
+        }
+    }
+}
+
 detekt {
     buildUponDefaultConfig = true
     config.setFrom(rootProject.file("config/detekt/detekt.yml"))
@@ -81,3 +93,6 @@ tasks.test {
         exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
     }
 }
+
+// Publishes this module to GitHub Packages (see gradle/publishing.gradle.kts).
+apply(from = rootProject.file("gradle/publishing.gradle.kts"))
