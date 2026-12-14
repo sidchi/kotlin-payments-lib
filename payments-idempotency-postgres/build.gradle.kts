@@ -4,6 +4,7 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 plugins {
     alias(libs.plugins.kotlin.jvm)
     alias(libs.plugins.detekt)
+    alias(libs.plugins.dokka)
     `java-library`
 }
 
@@ -38,6 +39,17 @@ dependencies {
     testRuntimeOnly(libs.junit.platform.launcher)
 
     detektPlugins(libs.detekt.formatting)
+}
+
+dokka {
+    moduleName.set("payments-idempotency-postgres")
+    dokkaSourceSets.configureEach {
+        sourceLink {
+            localDirectory.set(file("src/main/kotlin"))
+            remoteUrl("https://github.com/sidchi/kotlin-payments-lib/blob/main/payments-idempotency-postgres/src/main/kotlin")
+            remoteLineSuffix.set("#L")
+        }
+    }
 }
 
 detekt {
@@ -77,3 +89,6 @@ tasks.test {
         exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
     }
 }
+
+// Publishes this module to GitHub Packages (see gradle/publishing.gradle.kts).
+apply(from = rootProject.file("gradle/publishing.gradle.kts"))
