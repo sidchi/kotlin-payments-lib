@@ -17,4 +17,5 @@ dependencyResolutionManagement {
 include(":payments-core")
 include(":payments-idempotency-postgres")
 include(":payments-observability")
+include(":payments-examples")
 include(":payments-sample-service")
