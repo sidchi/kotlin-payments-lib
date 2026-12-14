@@ -24,8 +24,9 @@ import java.time.Clock
  * RetryEngine              -> ProcessorRouter
  * ```
  *
- * Meridian, the preferred processor, is configured to answer 503 to every call, so every charge shows the router
- * cascading to Tessera. Processor latency is not simulated ([Sleeper] is a no-op), so the examples run instantly.
+ * Meridian, the preferred processor, is configured to answer 503 to every call, so a charge with an ordinary token
+ * shows the router cascading to Tessera. (The mock processors' magic tokens force an outcome and skip those random
+ * draws, so a charge with one is answered by Meridian.) Processor latency is not simulated ([Sleeper] is a no-op), so the examples run instantly.
  */
 public class RenewalExample(private val clock: Clock = Clock.systemUTC()) {
     private val noSleep = Sleeper { }

@@ -14,11 +14,13 @@ public object SampleRequests {
     /**
      * A renewal charge of [amount] in [currency] for a synthetic customer.
      *
-     * [token] picks the mock processors' behavior; see [MockTokens]. The default approves.
+     * The default [token] is an ordinary one, so the mock processors behave as configured: faults and declines are
+     * drawn at random from their config. A [MockTokens] value forces a specific outcome instead, and bypasses those
+     * draws.
      */
     public fun renewal(
         key: String,
-        token: String = MockTokens.APPROVE,
+        token: String = "tok_sample_visa_4242",
         amount: String = "19.99",
         currency: Currency = Currency.USD,
     ): ChargeRequest = ChargeRequest(

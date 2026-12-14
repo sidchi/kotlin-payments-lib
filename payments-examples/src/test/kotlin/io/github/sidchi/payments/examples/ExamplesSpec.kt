@@ -45,9 +45,9 @@ class ExamplesSpec : FunSpec({
         succeeded.history.chargeAttempts shouldBe 1
     }
 
-    // Tessera answers after Meridian's 503, so the decline code is in Tessera's dialect.
+    // A magic token is answered by the first processor, Meridian, so the raw code is in Meridian's ISO 8583 dialect.
     test("insufficient funds is scheduled for later rather than retried in-process") {
-        val request = SampleRequests.renewal("sub_4:renewal:2026-12", token = MockTokens.decline("insufficient_funds"))
+        val request = SampleRequests.renewal("sub_4:renewal:2026-12", token = MockTokens.decline("51"))
 
         val outcome = example().dun(request)
 
