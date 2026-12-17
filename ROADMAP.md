@@ -14,7 +14,7 @@ A Kotlin library for resilient recurring payments: idempotent charges, retry/fal
 
 ## Phase 2
 v1.0 makes a single charge safe. Phase 2 is about running the library in production: limits that span retry runs, state that survives restarts and is shared between instances, and evidence that the safety claims hold under failure. Same rules: mocked processors, synthetic data, one PR per item.
-- [ ] 12. Card-network reattempt guard: per-credential rolling-window attempt ledger that caps declined reattempts across retry runs and processors, locks credentials after never-retry declines, admits atomically under concurrency, and is safe for same-key resends after a timeout
+- [x] 12. Card-network reattempt guard: per-credential rolling-window attempt ledger that caps declined reattempts across retry runs and processors, locks credentials after never-retry declines, admits atomically under concurrency, and is safe for same-key resends after a timeout
 - [ ] 13. Durable retry scheduler: Postgres-backed job store for `RetryOutcome.Scheduled` runs, workers claiming with `FOR UPDATE SKIP LOCKED` under fenced leases, crash-recovery tests against a real database
 - [ ] 14. Shared routing state: Postgres `RoutePins` and `AttemptLedger` behind contract test suites shared with the in-memory implementations, with multi-instance race tests
 - [ ] 15. Processor webhooks: HMAC signature verification with replay window and key rotation, deduplicated and out-of-order-safe event handling that resolves unknown outcomes and clears route pins

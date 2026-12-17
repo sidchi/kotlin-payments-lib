@@ -451,6 +451,36 @@ Design notes:
   way, and stops at a closure or opt-out; replacement tokens must be new, which keeps chains acyclic. Effective dates
   let tests submit on the 1st, reissue on the 2nd and process on the 3rd.
 
+## Card-network reattempt limits
+
+`RetryPolicy` bounds one retry run. Card networks limit reattempts on the *card*, so two subscriptions on one card, or
+next month's renewal after this month's dunning gave up, spend the same allowance.
+`io.github.sidchi.payments.compliance` enforces that.
+
+| Type | Role |
+|------|------|
+| `ReattemptGuard` | `PaymentGateway` decorator for one processor connection. Admits each merchant-initiated charge through the ledger; a refused charge is not sent and returns `Failed(REATTEMPT_BLOCKED)`. |
+| `AttemptLedger` | Atomic check-and-reserve per credential (a SHA-256 of the token). `InMemoryAttemptLedger` for single-process use. |
+| `ReattemptLimits` | Rolling-window limits per card brand. `SAMPLE` is illustrative; take real numbers from your acquirer. |
+
+```kotlin
+val ledger = InMemoryAttemptLedger()
+val router = ProcessorRouter(listOf(meridianUs, tesseraUs).map { it.withReattemptGuard(ledger) })
+val engine = RetryEngine(router, RetryPolicy())   // gives up with StopReason.REATTEMPT_BLOCKED
+```
+
+Design notes:
+
+- **Guard below the router.** A cascade to a second acquirer is a second authorization request to the issuer, so it has
+  to be a second entry in the ledger.
+- **Reserve, then settle.** Counting first and recording afterwards would let 16 concurrent renewals all see the last
+  free slot. The slot is taken before the send and returned only if the issuer provably never saw it; a timeout, an
+  exception or a crash leaves it counted.
+- **Same-key resends always pass.** Resending a timed-out key is how an unknown outcome gets resolved, so it is admitted
+  even at the limit, and a 503 on the resend doesn't return the slot the timed-out send used.
+- **Blocked is not final.** `IdempotentChargeExecutor` releases a blocked key, so the same renewal can run once the
+  window has moved on, and circuit breakers ignore the result.
+
 ## Coroutines and observability
 
 `payments-core` offers suspending twins of the gateway and retry engine, and reports what it does as `PaymentEvent`s;
