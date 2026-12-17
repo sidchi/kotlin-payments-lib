@@ -26,6 +26,9 @@ public enum class StopReason {
     /** The request itself is invalid; sending it again would fail the same way. */
     INVALID_REQUEST,
 
+    /** A card-network reattempt rule forbids another attempt on this credential for now, or for good. */
+    REATTEMPT_BLOCKED,
+
     /** The backoff for this kind of failure or decline has no retries left. */
     RETRIES_EXHAUSTED,
 
@@ -78,6 +81,7 @@ public sealed interface RetryDecision {
  * | soft decline needing authentication | stop ([StopReason.AUTHENTICATION_REQUIRED]) |
  * | soft decline with a rule in [softDeclineBackoff] | retry on that schedule, counted per reason |
  * | `Failed(INVALID_REQUEST)` | stop ([StopReason.INVALID_REQUEST]) |
+ * | `Failed(REATTEMPT_BLOCKED)` | stop ([StopReason.REATTEMPT_BLOCKED]) |
  * | `Failed(RATE_LIMITED)` | retry on [rateLimitBackoff] |
  * | any other `Failed` | retry on [failureBackoff] (a timeout's retry looks the charge up first) |
  *
@@ -157,6 +161,7 @@ public class RetryPolicy(
     private fun afterFailure(reason: FailureReason, history: RetryHistory, random: Random): RetryDecision {
         val failures = history.consecutiveFailures
         return when {
+            reason == FailureReason.REATTEMPT_BLOCKED -> RetryDecision.Stop(StopReason.REATTEMPT_BLOCKED)
             !reason.isTransient -> RetryDecision.Stop(StopReason.INVALID_REQUEST)
             reason == FailureReason.RATE_LIMITED ->
                 retry(rateLimitBackoff, failures, RetryCategory.RATE_LIMITED, random)
