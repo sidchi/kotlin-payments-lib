@@ -81,8 +81,14 @@ public enum class FailureReason(
 
     /** The request was malformed or failed validation; retrying unchanged will not help. */
     INVALID_REQUEST(outcomeKnown = true),
+
+    /**
+     * The request was not sent because another attempt on this credential would break a card-network reattempt rule.
+     * See [io.github.sidchi.payments.compliance.ReattemptGuard].
+     */
+    REATTEMPT_BLOCKED(outcomeKnown = true),
     ;
 
     /** True when sending the same request again could plausibly succeed. */
-    public val isTransient: Boolean get() = this != INVALID_REQUEST
+    public val isTransient: Boolean get() = this != INVALID_REQUEST && this != REATTEMPT_BLOCKED
 }

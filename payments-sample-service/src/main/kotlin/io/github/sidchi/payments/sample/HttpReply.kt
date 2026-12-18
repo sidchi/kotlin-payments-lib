@@ -25,6 +25,7 @@ internal data class HttpReply(
  * | unknown (timeout, dropped connection) | 202 | retry later with the **same** key |
  * | processor unavailable or rate limited | 503 + `Retry-After` | retry with the same key |
  * | processor rejected the request | 422 | fix the request |
+ * | blocked by a reattempt rule | 422 | not retry now; ask for another payment method |
  * | same key in flight | 409 + `Retry-After` | wait, then retry |
  * | same key, different request | 422 | fix the bug that reused the key |
  */
@@ -47,6 +48,8 @@ private fun ChargeResult.toHttpReply(): HttpReply = when (this) {
         !reason.outcomeKnown -> HttpReply(HttpStatusCode.Accepted, ChargeReply("unknown"))
         reason == FailureReason.INVALID_REQUEST ->
             HttpReply(HttpStatusCode.UnprocessableEntity, ChargeReply("invalid"))
+        reason == FailureReason.REATTEMPT_BLOCKED ->
+            HttpReply(HttpStatusCode.UnprocessableEntity, ChargeReply("reattempt_blocked"))
         else -> HttpReply(HttpStatusCode.ServiceUnavailable, ChargeReply("unavailable"), retryAfterSeconds = 1)
     }
 }

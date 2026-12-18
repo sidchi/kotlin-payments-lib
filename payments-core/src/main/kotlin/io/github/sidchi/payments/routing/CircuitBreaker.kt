@@ -92,11 +92,19 @@ public enum class HealthSignal {
          *   wave of insufficient-funds declines on renewal day trip the breaker of a perfectly healthy processor.
          * - 429s are **failures**: the connection can't take the current volume, and shedding load to another
          *   processor is exactly what helps.
-         * - `INVALID_REQUEST` is **ignored**: it reflects the request, not the processor.
+         * - `INVALID_REQUEST` and `REATTEMPT_BLOCKED` are **ignored**: they reflect the request or the card, not the
+         *   processor.
          */
         public fun of(result: ChargeResult): HealthSignal = when (result) {
             is ChargeResult.Approved, is ChargeResult.Declined -> SUCCESS
-            is ChargeResult.Failed -> if (result.reason == FailureReason.INVALID_REQUEST) IGNORED else FAILURE
+            is ChargeResult.Failed -> when (result.reason) {
+                FailureReason.INVALID_REQUEST, FailureReason.REATTEMPT_BLOCKED -> IGNORED
+                FailureReason.TIMEOUT,
+                FailureReason.NETWORK_ERROR,
+                FailureReason.PROCESSOR_UNAVAILABLE,
+                FailureReason.RATE_LIMITED,
+                -> FAILURE
+            }
         }
     }
 }

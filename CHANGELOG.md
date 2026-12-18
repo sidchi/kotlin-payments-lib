@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Reattempt guard**: `ReattemptGuard` and `AttemptLedger` enforce per-credential, rolling-window reattempt limits
+  across retry runs and processors, and lock credentials after never-retry declines.
+- Adds `FailureReason.REATTEMPT_BLOCKED` and `StopReason.REATTEMPT_BLOCKED`. Code with an exhaustive `when` over either
+  enum needs a new branch.
+
 ## 1.0.0
 
 First release. Everything is built against mocked processors; there are no real processor credentials in the code.
