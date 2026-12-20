@@ -481,6 +481,35 @@ Design notes:
 - **Blocked is not final.** `IdempotentChargeExecutor` releases a blocked key, so the same renewal can run once the
   window has moved on, and circuit breakers ignore the result.
 
+## Durable retry scheduler
+
+`RetryEngine` returns `RetryOutcome.Scheduled` when the next attempt is days away (insufficient funds: try again in
+three days). `RetryScheduler` is the job runner that outcome asks for: it parks the run in a `RetryJobStore` and resumes
+it when due, from as many worker processes as you like.
+
+```kotlin
+val store = PostgresRetryJobStore(dataSource)           // or InMemoryRetryJobStore() in tests
+val scheduler = RetryScheduler(store, engine, leaseDuration = Duration.ofMinutes(5))
+
+val outcome = engine.execute(request)
+if (outcome is RetryOutcome.Scheduled) scheduler.schedule(request, outcome)   // idempotent per base key
+
+// on a timer, in every worker:
+val report = scheduler.runDue()   // RunReport(claimed, succeeded, gaveUp, rescheduled, lost, errored)
+```
+
+| Failure | What happens |
+|---|---|
+| Worker crashes mid-run | Nothing was persisted; the lease expires, another worker claims the job (higher fence) and resumes from the last saved history. The in-flight attempt keeps its idempotency key and the engine looks it up before re-sending, so the customer is not charged twice. |
+| Worker stalls, then wakes after a takeover | Its `reschedule`/`finish` throws `StaleClaimException` (fencing token mismatch), counted in `RunReport.lost`. The newer claim's result stands. |
+| A run throws | Counted in `RunReport.errored` and passed to `onError`; the job is retried after its lease. `RetryJob.claims` shows jobs that keep doing this. |
+
+`PostgresRetryJobStore` claims with one `UPDATE ... FROM (SELECT ... FOR UPDATE SKIP LOCKED)` statement, so workers
+never wait on each other or receive the same job; settling is `UPDATE ... WHERE fence = ? AND lease_expires_at IS NOT
+NULL`. The schema is `db/migration/V2__create_payment_retry_jobs.sql` (or `PostgresRetrySchema.create(dataSource)`).
+Request and history are stored as flat `jsonb` (`RetryJobCodec`), so `SELECT history->>'attempts' ...` works in `psql`.
+`retryJobStoreContract` in the `payments-core` test fixtures is the shared behaviour suite both stores pass.
+
 ## Coroutines and observability
 
 `payments-core` offers suspending twins of the gateway and retry engine, and reports what it does as `PaymentEvent`s;
@@ -537,7 +566,7 @@ same load saturates the service. Method, full results and their limits are in
 | Module          | Purpose                                                        |
 |-----------------|----------------------------------------------------------------|
 | `payments-core` | Domain model, FX, idempotency, gateway abstraction and mock processors, blocking and suspending retry engines, processor fallback and circuit breakers, Account Updater simulator, `PaymentEvent` observer SPI (only runtime dependency: `kotlinx-coroutines-core`) |
-| `payments-idempotency-postgres` | `PostgresIdempotencyStore` + schema migration (`db/migration/V1__create_payment_idempotency_keys.sql`); plain JDBC, bring your own driver and pool |
+| `payments-idempotency-postgres` | `PostgresIdempotencyStore` and `PostgresRetryJobStore` + schema migrations (`db/migration/V1__...`, `V2__...`); plain JDBC, bring your own driver and pool |
 | `payments-observability` | `MicrometerPaymentObserver` and `LoggingPaymentObserver` (depends on `micrometer-core` and `slf4j-api`; bring your own registry and logging backend) |
 | `payments-examples` | Runnable usage examples (router cascade, idempotent replay, dunning, FX), tested in CI; not published |
 | `payments-sample-service` | Sample Ktor service used as the load-test target; not part of the library |
