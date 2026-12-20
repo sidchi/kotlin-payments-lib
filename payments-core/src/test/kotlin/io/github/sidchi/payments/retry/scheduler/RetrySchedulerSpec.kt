@@ -24,6 +24,7 @@ import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import java.time.Duration
+import java.time.temporal.ChronoUnit
 import kotlin.random.Random
 
 class RetrySchedulerSpec : FunSpec({
@@ -80,7 +81,8 @@ class RetrySchedulerSpec : FunSpec({
         val job = checkNotNull(setup.store.find(base))
         job.state shouldBe RetryJobState.SCHEDULED
         job.history.attempts.size shouldBe 2
-        job.runAt shouldBe checkNotNull(job.history.nextAttemptAt)
+        // Stores keep microseconds; the history keeps the engine's nanosecond instant.
+        job.runAt shouldBe checkNotNull(job.history.nextAttemptAt).truncatedTo(ChronoUnit.MICROS)
         (job.runAt > first.nextAttemptAt) shouldBe true
 
         setup.clock.advance(Duration.between(setup.clock.instant(), job.runAt))
