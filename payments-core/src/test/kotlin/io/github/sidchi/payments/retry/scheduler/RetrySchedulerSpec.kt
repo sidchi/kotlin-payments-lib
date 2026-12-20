@@ -85,7 +85,8 @@ class RetrySchedulerSpec : FunSpec({
         job.runAt shouldBe checkNotNull(job.history.nextAttemptAt).truncatedTo(ChronoUnit.MICROS)
         (job.runAt > first.nextAttemptAt) shouldBe true
 
-        setup.clock.advance(Duration.between(setup.clock.instant(), job.runAt))
+        // The frozen test clock must reach the engine's own instant, or the engine rightly says "not yet".
+        setup.clock.advance(Duration.between(setup.clock.instant(), checkNotNull(job.history.nextAttemptAt)))
         setup.scheduler.runDue().succeeded shouldBe 1
     }
 
