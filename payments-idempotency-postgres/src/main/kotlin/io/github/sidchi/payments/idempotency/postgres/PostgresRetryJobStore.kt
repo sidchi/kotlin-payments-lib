@@ -9,7 +9,6 @@ import io.github.sidchi.payments.retry.scheduler.RetryJobCodec
 import io.github.sidchi.payments.retry.scheduler.RetryJobState
 import io.github.sidchi.payments.retry.scheduler.RetryJobStore
 import io.github.sidchi.payments.retry.scheduler.StaleClaimException
-import java.sql.Array as SqlArray
 import java.sql.Connection
 import java.sql.PreparedStatement
 import java.sql.ResultSet
@@ -20,6 +19,7 @@ import java.time.OffsetDateTime
 import java.time.ZoneOffset
 import java.time.temporal.ChronoUnit
 import javax.sql.DataSource
+import java.sql.Array as SqlArray
 
 private const val STATE_SCHEDULED = "SCHEDULED"
 private const val STATE_DONE = "DONE"
@@ -115,12 +115,7 @@ public class PostgresRetryJobStore(
         settle(claim, history, STATE_DONE, runAt = null)
     }
 
-    override fun find(id: IdempotencyKey): RetryJob? = dataSource.connection.use { connection ->
-        connection.prepareStatement(SELECT_SQL).use { st ->
-            st.bind(id.value)
-            st.executeQuery().use { rs -> if (rs.next()) rs.toJob() else null }
-        }
-    }
+    override fun find(id: IdempotencyKey): RetryJob? = dataSource.connection.use { it.select(id) }
 
     override fun purgeFinishedBefore(cutoff: Instant): Int = dataSource.connection.use { connection ->
         connection.prepareStatement(PURGE_SQL).use { st ->
@@ -151,6 +146,11 @@ public class PostgresRetryJobStore(
             }
         }
         if (updated == 0) throw StaleClaimException(claim)
+    }
+
+    private fun Connection.select(id: IdempotencyKey): RetryJob? = prepareStatement(SELECT_SQL).use { st ->
+        st.bind(id.value)
+        st.executeQuery().use { rs -> if (rs.next()) rs.toJob() else null }
     }
 
     private fun now(): Instant = clock.instant().truncatedTo(ChronoUnit.MICROS)
