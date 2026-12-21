@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Durable retry scheduler**: `RetryScheduler` and the `RetryJobStore` interface persist `RetryOutcome.Scheduled` runs
+  and resume them from any number of workers under fenced leases (`InMemoryRetryJobStore`, and `PostgresRetryJobStore`
+  with `FOR UPDATE SKIP LOCKED` in `payments-idempotency-postgres`). Adds migration
+  `V2__create_payment_retry_jobs.sql`, `RetryJobCodec`, and the `retryJobStoreContract` test fixture.
 - **Reattempt guard**: `ReattemptGuard` and `AttemptLedger` enforce per-credential, rolling-window reattempt limits
   across retry runs and processors, and lock credentials after never-retry declines.
 - Adds `FailureReason.REATTEMPT_BLOCKED` and `StopReason.REATTEMPT_BLOCKED`. Code with an exhaustive `when` over either
