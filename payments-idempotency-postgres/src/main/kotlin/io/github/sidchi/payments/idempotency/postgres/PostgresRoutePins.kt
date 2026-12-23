@@ -3,7 +3,9 @@ package io.github.sidchi.payments.idempotency.postgres
 import io.github.sidchi.payments.domain.IdempotencyKey
 import io.github.sidchi.payments.gateway.ProcessorId
 import io.github.sidchi.payments.routing.RoutePins
+import java.sql.Connection
 import java.sql.PreparedStatement
+import java.sql.ResultSet
 import java.time.Clock
 import java.time.Instant
 import java.time.OffsetDateTime
@@ -28,12 +30,7 @@ public class PostgresRoutePins(
     private val dataSource: DataSource,
     private val clock: Clock = Clock.systemUTC(),
 ) : RoutePins {
-    override fun pinnedTo(key: IdempotencyKey): ProcessorId? = dataSource.connection.use { connection ->
-        connection.prepareStatement(SELECT_SQL).use { st ->
-            st.bind(key.value)
-            st.executeQuery().use { rs -> if (rs.next()) ProcessorId(rs.getString("processor_id")) else null }
-        }
-    }
+    override fun pinnedTo(key: IdempotencyKey): ProcessorId? = dataSource.connection.use { it.select(key) }
 
     override fun pin(key: IdempotencyKey, processorId: ProcessorId) {
         dataSource.connection.use { connection ->
@@ -61,6 +58,11 @@ public class PostgresRoutePins(
         }
     }
 
+    private fun Connection.select(key: IdempotencyKey): ProcessorId? = prepareStatement(SELECT_SQL).use { st ->
+        st.bind(key.value)
+        st.executeQuery().use { it.toProcessorId() }
+    }
+
     private companion object {
         const val SELECT_SQL = "SELECT processor_id FROM payment_route_pins WHERE idempotency_key = ?"
 
@@ -76,6 +78,8 @@ public class PostgresRoutePins(
         const val PURGE_SQL = "DELETE FROM payment_route_pins WHERE pinned_at < ?"
     }
 }
+
+private fun ResultSet.toProcessorId(): ProcessorId? = if (next()) ProcessorId(getString("processor_id")) else null
 
 private fun PreparedStatement.bind(vararg params: Any?) {
     params.forEachIndexed { i, value -> setObject(i + 1, value) }
