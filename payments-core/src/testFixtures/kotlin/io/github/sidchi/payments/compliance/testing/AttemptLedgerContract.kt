@@ -15,7 +15,6 @@ import io.kotest.matchers.comparables.shouldBeLessThanOrEqualTo
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import io.kotest.property.Arb
-import io.kotest.property.PropTestConfig
 import io.kotest.property.arbitrary.int
 import io.kotest.property.arbitrary.list
 import io.kotest.property.checkAll
@@ -180,7 +179,7 @@ public fun attemptLedgerContract(
 
     test("no rolling window ever holds more counted attempts than its limit") {
         val limits = listOf(AttemptLimit(3, Duration.ofMinutes(10)), AttemptLimit(8, Duration.ofHours(2)))
-        checkAll(PropTestConfig(iterations = propertyIterations), Arb.list(Arb.int(0..45), 1..120)) { gapsInMinutes ->
+        checkAll(propertyIterations, Arb.list(Arb.int(0..45), 1..120)) { gapsInMinutes ->
             val ledger = newLedger()
             val admitted = mutableListOf<Instant>()
             var now = t0
