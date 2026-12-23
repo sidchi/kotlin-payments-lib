@@ -160,10 +160,11 @@ class PostgresAttemptLedgerSpec : FunSpec({
         a.admit(card, attempt(0), threePerDay, t0) shouldBe Admission.Granted
         a.settle(card, attempt(0), Settlement.NeverRetry(DeclineReason.SuspectedFraud))
 
-        b.admit(card, attempt(1), threePerDay, t0.plus(Duration.ofDays(400))) shouldBe
-            Admission.Locked(DeclineReason.SuspectedFraud)
         // The attempt that was already admitted can still be resolved.
         b.admit(card, attempt(0), threePerDay, t0) shouldBe Admission.Granted
+        // Any other attempt is refused however much time passes.
+        b.admit(card, attempt(1), threePerDay, t0.plus(Duration.ofDays(400))) shouldBe
+            Admission.Locked(DeclineReason.SuspectedFraud)
     }
 
     test("the lock names the latest never-retry reason") {
