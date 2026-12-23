@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Shared routing state**: `PostgresRoutePins` and `PostgresAttemptLedger` in `payments-idempotency-postgres` (migration
+  `V3__create_payment_routing_state.sql`, `PostgresRoutingSchema`) so processor pins and the reattempt allowance are the
+  same on every instance. Adds `AdmissionPolicy` and `HardDeclineCodes` to `payments-core`, and the `routePinsContract`
+  and `attemptLedgerContract` test fixtures that the in-memory and Postgres implementations both pass.
 - **Durable retry scheduler**: `RetryScheduler` and the `RetryJobStore` interface persist `RetryOutcome.Scheduled` runs
   and resume them from any number of workers under fenced leases (`InMemoryRetryJobStore`, and `PostgresRetryJobStore`
   with `FOR UPDATE SKIP LOCKED` in `payments-idempotency-postgres`). Adds migration

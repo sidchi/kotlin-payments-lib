@@ -88,8 +88,9 @@ decline. If the pinned processor's circuit is open the router fails fast; it nev
 (a renewal waits) for correctness (no double charge). For a payments system that is the right side of the trade, and it
 is the decision most worth defending in review.
 
-**Cost**: pins must outlive the retry run. `InMemoryRoutePins` is fine for a single process; a service whose retries
-resume elsewhere must back `RoutePins` with the same store as the retry history.
+**Cost**: pins must outlive the retry run and be visible to every instance. `InMemoryRoutePins` is fine for a single
+process; a service with more than one instance, or whose retries resume elsewhere, must use `PostgresRoutePins`. With
+per-instance pins the guarantee quietly becomes "no double charge, unless the retry lands on another pod".
 
 **Capability-aware routing.** A processor that cannot take the request (an Amex charge on a processor without Amex, a
 currency it does not support) is skipped without using a breaker permit, and the router returns the original failure for
