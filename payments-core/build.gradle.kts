@@ -43,6 +43,7 @@ dependencies {
 
     testFixturesImplementation(libs.kotest.runner.junit5)
     testFixturesImplementation(libs.kotest.assertions.core)
+    testFixturesImplementation(libs.kotest.property)
 
     detektPlugins(libs.detekt.formatting)
 }

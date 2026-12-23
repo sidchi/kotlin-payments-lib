@@ -1,7 +1,6 @@
 package io.github.sidchi.payments.compliance
 
 import io.github.sidchi.payments.domain.DeclineReason
-import java.time.Duration
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 
@@ -39,7 +38,7 @@ public class InMemoryAttemptLedger : AttemptLedger {
                 state.copy(attempts = state.attempts + (attempt to held.copy(inFlight = held.inFlight + 1)))
             } else {
                 val live = prune(state.attempts, limits, now)
-                admission = decide(state.lockedBy, live.values.map { it.at }, limits, now)
+                admission = AdmissionPolicy.decide(state.lockedBy, live.values.map { it.at }, limits, now)
                 val next = if (admission == Admission.Granted) {
                     live + (attempt to Entry(now, inFlight = 1, counted = false))
                 } else {
@@ -85,24 +84,7 @@ public class InMemoryAttemptLedger : AttemptLedger {
         limits: List<AttemptLimit>,
         now: Instant,
     ): Map<AttemptId, Entry> {
-        val horizon = now.minus(limits.maxOf<AttemptLimit, Duration> { it.window })
+        val horizon = AdmissionPolicy.horizon(limits, now)
         return attempts.filterValues { it.at.isAfter(horizon) }
-    }
-
-    private fun decide(
-        lockedBy: DeclineReason.Hard?,
-        times: List<Instant>,
-        limits: List<AttemptLimit>,
-        now: Instant,
-    ): Admission {
-        if (lockedBy != null) return Admission.Locked(lockedBy)
-        val sorted = times.sorted()
-        // For each full limit, a slot frees up when enough of the oldest attempts in its window have aged out.
-        val retryAt = limits.mapNotNull { limit ->
-            val inWindow = sorted.filter { it.isAfter(now.minus(limit.window)) }
-            val excess = inWindow.size - limit.maxAttempts
-            if (excess < 0) null else inWindow[excess].plus(limit.window)
-        }.maxOrNull()
-        return if (retryAt == null) Admission.Granted else Admission.LimitReached(retryAt)
     }
 }
