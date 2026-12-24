@@ -12,9 +12,10 @@ import java.util.concurrent.ConcurrentHashMap
  * another processor could charge the customer twice, because idempotency keys are only unique *per processor*. The
  * [ProcessorRouter] pins the key on an unknown outcome and unpins it once a decision arrives.
  *
- * Pins must live at least as long as the retry run that uses the key. [InMemoryRoutePins] covers in-process retries;
- * when retries are resumed by a job scheduler in another process, back this with the same database as the retry
- * history.
+ * Pins must live at least as long as the retry run that uses the key, and be visible to every instance that might
+ * retry it. [InMemoryRoutePins] covers a single process; a service with several instances, or whose retries are
+ * resumed by a job scheduler in another process, needs a shared store such as `PostgresRoutePins` in the
+ * `payments-idempotency-postgres` module.
  */
 public interface RoutePins {
     /** The processor [key] is pinned to, or `null` when it may be routed freely. */

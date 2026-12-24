@@ -337,7 +337,7 @@ Design notes:
 | `FallbackPolicy` | Which results cascade: 503 / 429 and issuer-path soft declines (`IssuerUnavailable`, `ProcessingError`) by default, at most 2 processors per charge. Refuses unknown outcomes at construction. |
 | `CircuitBreaker` | Count-based closed → open → half-open breaker per `ProcessorId`, with injectable `Clock` and a transition listener. |
 | `CircuitBreakerRegistry` | One breaker per connection, with per-processor config overrides; share one per process. |
-| `RoutePins` | Remembers which processor holds an unresolved (timed-out) attempt for a key; `InMemoryRoutePins` for single-process use. |
+| `RoutePins` | Remembers which processor holds an unresolved (timed-out) attempt for a key; `InMemoryRoutePins` for single-process use, `PostgresRoutePins` when more than one instance retries (see [Shared routing state](#shared-routing-state)). |
 
 | Result at a processor | Router | Breaker |
 |---|---|---|
@@ -367,8 +367,8 @@ Design notes:
   key to a second processor can charge the customer twice. The policy refuses to cascade on unknown outcomes, and the
   router pins the key to the processor that timed out: later charges and lookups for that key go only there, even
   once the preferred processor is healthy again, until it returns an approval or decline. If the pinned processor's
-  circuit is open, the router fails fast rather than failing over. Pins must outlive the retry run, so back
-  `RoutePins` with the retry-history store when retries resume in another process.
+  circuit is open, the router fails fast rather than failing over. Pins must outlive the retry run and be visible to
+  every instance, so use `PostgresRoutePins` when retries resume in another process.
 - **Declines are processor health successes.** The processor did its job; the issuer said no. Counting declines
   would let a renewal-day wave of insufficient-funds declines trip a perfectly healthy processor. 429s *do* count:
   shedding load to another processor is exactly what helps.
@@ -460,7 +460,7 @@ next month's renewal after this month's dunning gave up, spend the same allowanc
 | Type | Role |
 |------|------|
 | `ReattemptGuard` | `PaymentGateway` decorator for one processor connection. Admits each merchant-initiated charge through the ledger; a refused charge is not sent and returns `Failed(REATTEMPT_BLOCKED)`. |
-| `AttemptLedger` | Atomic check-and-reserve per credential (a SHA-256 of the token). `InMemoryAttemptLedger` for single-process use. |
+| `AttemptLedger` | Atomic check-and-reserve per credential (a SHA-256 of the token). `InMemoryAttemptLedger` for single-process use, `PostgresAttemptLedger` to share one allowance across instances. |
 | `ReattemptLimits` | Rolling-window limits per card brand. `SAMPLE` is illustrative; take real numbers from your acquirer. |
 
 ```kotlin
@@ -480,6 +480,42 @@ Design notes:
   even at the limit, and a 503 on the resend doesn't return the slot the timed-out send used.
 - **Blocked is not final.** `IdempotentChargeExecutor` releases a blocked key, so the same renewal can run once the
   window has moved on, and circuit breakers ignore the result.
+
+## Shared routing state
+
+Two safety mechanisms hold state that has to be the same on every instance: *which processor may hold this key* and
+*how much of this card's reattempt allowance is spent*. With in-memory implementations, each pod has its own answer, so
+a charge that timed out on one pod can be failed over by another, and a card can be retried once per pod.
+`payments-idempotency-postgres` has Postgres implementations of both, applied with migration
+`V3__create_payment_routing_state.sql` (or `PostgresRoutingSchema.create(dataSource)` in tests).
+
+```kotlin
+val pins = PostgresRoutePins(dataSource)
+val ledger = PostgresAttemptLedger(dataSource)
+val breakers = CircuitBreakerRegistry()
+val router = ProcessorRouter(
+    listOf(meridianUs, tesseraUs).map { it.withReattemptGuard(ledger) },
+    breakers,
+    pins = pins,
+)
+```
+
+| Type | Role |
+|------|------|
+| `PostgresRoutePins` | One row per key, upserted. A pin is durable when `pin` returns, so no other instance can route the key elsewhere afterwards. `purgePinnedBefore` sweeps unresolved pins. |
+| `PostgresAttemptLedger` | Admission and settlement each run in one transaction that first takes a per-credential advisory lock, so limit check and slot reservation are one step across instances. `purgeAttemptsBefore` trims old attempts. |
+| `AdmissionPolicy` | The rolling-window arithmetic, shared by every ledger so the in-memory and Postgres versions cannot drift apart. |
+| `routePinsContract`, `attemptLedgerContract` | Test fixtures (`testFixtures(project(":payments-core"))`): one behavioural suite that the in-memory and Postgres implementations both pass, and that yours can too. |
+
+Design notes:
+
+- **One contract, several stores.** The suites that used to test only the in-memory ledger now live in test fixtures and
+  run against both implementations, so "the Postgres version behaves the same" is a test result, not a claim.
+- **Advisory lock, not `SERIALIZABLE`.** The invariant is an aggregate over rows that may not exist yet (the last free
+  slot), so row locks have nothing to lock and serializable isolation would turn contention into retried
+  transactions. `pg_advisory_xact_lock` keyed by the credential queues only operations on the same card.
+- **Fail loudly.** A database error propagates. A router that could not record a pin must not carry on treating the key
+  as freely routable.
 
 ## Durable retry scheduler
 
