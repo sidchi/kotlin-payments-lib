@@ -131,6 +131,34 @@ the thresholds are configurable per processor.
   happens anyway, the late holder's write fails with `LeaseLostException`, and the processor-side key still prevents a
   double charge.
 
+## Decision 5: what a webhook is allowed to decide
+
+A webhook is the processor's own answer, so it is tempting to write it straight into the idempotency record. That is
+right for an approval and wrong for some declines. Under a cascade one key visits several processors:
+
+1. Meridian declines, the router moves to Tessera.
+2. Meridian's `charge.declined` webhook arrives while the call to Tessera is in flight.
+3. Tessera approves.
+
+Had step 2 completed the key, every replay would report a decline for money that moved. The handler therefore lets a
+decline close a key only when the key is pinned to the sender: the pin means "outcome unknown there, go nowhere else".
+An unpinned open key defers the event (non-2xx, redelivered later).
+
+Other choices:
+
+- **Record the event after applying it, not before.** Claiming first gives exactly-once handling until the process dies
+  between claim and apply, and then the event is gone. Applying is idempotent, so at-least-once is enough and needs no
+  lease.
+- **Resolve without the lease.** The holder that timed out is not coming back with a better answer. A holder that is
+  merely slow finds its `complete` refused (`LEASE_LOST`), which the executor already handles.
+- **Don't order events by timestamp.** Delivery order and processor clocks are both unreliable. Only two states are
+  final, the first one written stays, and a later contradiction is surfaced instead of applied.
+- **Unpin only with proof.** An approval the store can't record leaves the pin, since dropping it would let the key
+  reach a second processor.
+
+The remaining gap: if the single deferred decline is never redelivered, the key stays open until a same-key retry or a
+lookup settles it, which is the behaviour without webhooks.
+
 ## What this does not do
 
 - **No cross-processor reconciliation.** If a processor never answers a `lookup`, the charge stays unresolved. A real

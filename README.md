@@ -517,6 +517,50 @@ Design notes:
 - **Fail loudly.** A database error propagates. A router that could not record a pin must not carry on treating the key
   as freely routable.
 
+## Processor webhooks
+
+After a timeout the processor knows what happened and you don't. `WebhookHandler` takes its webhook, closes the
+idempotency key so retries replay the decision, and removes the route pin.
+
+```kotlin
+val handler = WebhookHandler(
+    endpoints = mapOf(
+        ProcessorId("meridian") to WebhookEndpoint(
+            WebhookVerifier(listOf(currentSecret, retiringSecret)),
+            MockWebhookCodec(MeridianDialect), // a real adapter decodes its processor's payload here
+        ),
+    ),
+    store = PostgresIdempotencyStore(dataSource),
+    pins = PostgresRoutePins(dataSource),
+    events = PostgresWebhookEventStore(dataSource),
+)
+
+// In the HTTP layer: the processor id comes from the URL, and the body is the raw bytes.
+val outcome = handler.handle(ProcessorId("meridian"), request.header("X-Signature"), rawBody)
+if (outcome is WebhookOutcome.Conflict) alert(outcome)
+respond(
+    when {
+        outcome.acknowledge -> 200
+        outcome is WebhookOutcome.Rejected -> 400
+        else -> 503 // deferred: redeliver
+    },
+)
+```
+
+| Concern | How it is handled |
+|---|---|
+| Forgery | HMAC-SHA256 over `"<timestamp>.<raw body>"`, constant-time comparison, one set of secrets per processor. |
+| Replay | The signed timestamp must be within 5 minutes (configurable); event ids are deduplicated inside that window and beyond. |
+| Key rotation | Several secrets verify at once, the retiring one with an `expiresAt`; the result names the secret that matched. |
+| Redelivery and crashes | An event is recorded after it is applied, so a crash repeats harmless work instead of losing the event. |
+| Out-of-order delivery | No timestamps are compared. Decisions are first-writer-wins and never overwritten; pending events change nothing. |
+| Cascades | A decline closes a key only if the key is pinned to the sender, otherwise a second processor could still approve it. |
+| Contradictions | A second approval, or money moving for a recorded decline, returns `WebhookOutcome.Conflict` for a person. |
+
+Not covered: a webhook doesn't update the reattempt ledger, and `MockWebhookCodec` sends no FX conversion, so an
+approval recorded from a webhook has no `settlementConversion`. Apply `V4__create_payment_webhook_events.sql` (or
+`PostgresWebhookSchema.create(dataSource)` in tests) for the Postgres event store.
+
 ## Durable retry scheduler
 
 `RetryEngine` returns `RetryOutcome.Scheduled` when the next attempt is days away (insufficient funds: try again in
@@ -601,8 +645,8 @@ same load saturates the service. Method, full results and their limits are in
 
 | Module          | Purpose                                                        |
 |-----------------|----------------------------------------------------------------|
-| `payments-core` | Domain model, FX, idempotency, gateway abstraction and mock processors, blocking and suspending retry engines, processor fallback and circuit breakers, Account Updater simulator, `PaymentEvent` observer SPI (only runtime dependency: `kotlinx-coroutines-core`) |
-| `payments-idempotency-postgres` | `PostgresIdempotencyStore` and `PostgresRetryJobStore` + schema migrations (`db/migration/V1__...`, `V2__...`); plain JDBC, bring your own driver and pool |
+| `payments-core` | Domain model, FX, idempotency, gateway abstraction and mock processors, processor webhooks, blocking and suspending retry engines, processor fallback and circuit breakers, Account Updater simulator, `PaymentEvent` observer SPI (only runtime dependency: `kotlinx-coroutines-core`) |
+| `payments-idempotency-postgres` | `PostgresIdempotencyStore`, `PostgresRetryJobStore`, routing state and `PostgresWebhookEventStore` + schema migrations (`db/migration/V1__...` to `V4__...`); plain JDBC, bring your own driver and pool |
 | `payments-observability` | `MicrometerPaymentObserver` and `LoggingPaymentObserver` (depends on `micrometer-core` and `slf4j-api`; bring your own registry and logging backend) |
 | `payments-examples` | Runnable usage examples (router cascade, idempotent replay, dunning, FX), tested in CI; not published |
 | `payments-sample-service` | Sample Ktor service used as the load-test target; not part of the library |
