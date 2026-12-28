@@ -26,9 +26,8 @@ public class PostgresWebhookEventStore(
     override fun markProcessed(processorId: ProcessorId, eventId: String, at: Instant) {
         dataSource.connection.use { connection ->
             connection.prepareStatement(INSERT_SQL).use { st ->
-                st.setString(1, processorId.value)
-                st.setString(2, eventId)
-                st.setObject(3, at.atUtc())
+                listOf(processorId.value, eventId, at.atUtc())
+                    .forEachIndexed { index, value -> st.setObject(index + 1, value) }
                 st.executeUpdate()
             }
         }
