@@ -6,6 +6,7 @@ import io.github.sidchi.payments.idempotency.RequestFingerprint
 import io.github.sidchi.payments.idempotency.testing.MutableClock
 import io.github.sidchi.payments.idempotency.testing.SampleCharges
 import io.github.sidchi.payments.idempotency.testing.idempotencyStoreContract
+import io.github.sidchi.payments.idempotency.testing.resolvableStoreContract
 import io.kotest.core.annotation.EnabledCondition
 import io.kotest.core.annotation.EnabledIf
 import io.kotest.core.spec.Spec
@@ -36,6 +37,13 @@ class PostgresIdempotencyStoreSpec : FunSpec({
 
     include(
         idempotencyStoreContract { clock ->
+            truncate()
+            PostgresIdempotencyStore(dataSource, clock)
+        },
+    )
+
+    include(
+        resolvableStoreContract { clock ->
             truncate()
             PostgresIdempotencyStore(dataSource, clock)
         },

@@ -17,7 +17,7 @@ import java.util.concurrent.ConcurrentHashMap
  */
 public class InMemoryIdempotencyStore(
     private val clock: Clock = Clock.systemUTC(),
-) : IdempotencyStore {
+) : ResolvableIdempotencyStore {
     private val records = ConcurrentHashMap<IdempotencyKey, Entry>()
 
     override fun tryAcquire(
@@ -87,6 +87,28 @@ public class InMemoryIdempotencyStore(
             }
         }
         return released
+    }
+
+    override fun resolve(key: IdempotencyKey, result: ChargeResult): Resolution {
+        require(result.idempotencyKey == key) { "Result is for key '${result.idempotencyKey}', not '$key'" }
+        require(result !is ChargeResult.Failed) { "Only an approval or decline can resolve a key" }
+        var resolution: Resolution = Resolution.UnknownKey
+        records.computeIfPresent(key) { _, entry ->
+            when (val record = entry.record) {
+                is IdempotencyRecord.Completed -> {
+                    resolution = Resolution.AlreadyCompleted(record.result)
+                    entry
+                }
+                is IdempotencyRecord.InProgress -> {
+                    resolution = Resolution.Resolved
+                    val now = clock.instant()
+                    val completed =
+                        IdempotencyRecord.Completed(key, record.fingerprint, record.attempts, result, now)
+                    Entry(completed, leaseToken = null, updatedAt = now)
+                }
+            }
+        }
+        return resolution
     }
 
     override fun find(key: IdempotencyKey): IdempotencyRecord? = records[key]?.record

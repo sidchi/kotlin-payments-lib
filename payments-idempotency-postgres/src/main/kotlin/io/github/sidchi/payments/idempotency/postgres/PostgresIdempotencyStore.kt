@@ -6,9 +6,10 @@ import io.github.sidchi.payments.idempotency.AcquireResult
 import io.github.sidchi.payments.idempotency.ChargeResultCodec
 import io.github.sidchi.payments.idempotency.IdempotencyLease
 import io.github.sidchi.payments.idempotency.IdempotencyRecord
-import io.github.sidchi.payments.idempotency.IdempotencyStore
 import io.github.sidchi.payments.idempotency.LeaseLostException
 import io.github.sidchi.payments.idempotency.RequestFingerprint
+import io.github.sidchi.payments.idempotency.Resolution
+import io.github.sidchi.payments.idempotency.ResolvableIdempotencyStore
 import java.sql.Connection
 import java.sql.PreparedStatement
 import java.sql.ResultSet
@@ -18,6 +19,7 @@ import java.time.Instant
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
 import java.time.temporal.ChronoUnit
+import java.util.SortedMap
 import java.util.UUID
 import javax.sql.DataSource
 
@@ -25,7 +27,7 @@ private const val STATE_IN_PROGRESS = "IN_PROGRESS"
 private const val STATE_COMPLETED = "COMPLETED"
 
 /**
- * [IdempotencyStore] backed by the `payment_idempotency_keys` table (see [PostgresIdempotencySchema]).
+ * [ResolvableIdempotencyStore] backed by the `payment_idempotency_keys` table (see [PostgresIdempotencySchema]).
  *
  * Every operation is a single auto-committed statement, so the store works with any pool and never holds a database
  * transaction open across the processor call. Acquisition is one `INSERT ... ON CONFLICT DO UPDATE ... WHERE`:
@@ -42,7 +44,7 @@ private const val STATE_COMPLETED = "COMPLETED"
 public class PostgresIdempotencyStore(
     private val dataSource: DataSource,
     private val clock: Clock = Clock.systemUTC(),
-) : IdempotencyStore {
+) : ResolvableIdempotencyStore {
     override fun tryAcquire(
         key: IdempotencyKey,
         fingerprint: RequestFingerprint,
@@ -93,6 +95,40 @@ public class PostgresIdempotencyStore(
             st.executeUpdate() > 0
         }
     }
+
+    override fun resolve(key: IdempotencyKey, result: ChargeResult): Resolution {
+        require(result.idempotencyKey == key) { "Result is for key '${result.idempotencyKey}', not '$key'" }
+        require(result !is ChargeResult.Failed) { "Only an approval or decline can resolve a key" }
+        val encoded = ChargeResultCodec.encode(result).toSortedMap()
+        dataSource.connection.use { connection ->
+            // As in tryAcquire: if the update matched nothing but the row then reads as in progress, it was released
+            // and re-acquired in between, so try again rather than report a decision we could still record.
+            repeat(MAX_ACQUIRE_ROUNDS) {
+                val resolution = if (connection.completeOpenKey(key, encoded) > 0) {
+                    Resolution.Resolved
+                } else {
+                    when (val record = connection.select(key)) {
+                        null -> Resolution.UnknownKey
+                        is IdempotencyRecord.Completed -> Resolution.AlreadyCompleted(record.result)
+                        is IdempotencyRecord.InProgress -> null
+                    }
+                }
+                if (resolution != null) return resolution
+            }
+        }
+        error("Could not resolve idempotency key '$key' after $MAX_ACQUIRE_ROUNDS rounds")
+    }
+
+    private fun Connection.completeOpenKey(key: IdempotencyKey, encoded: SortedMap<String, String>): Int =
+        prepareStatement(RESOLVE_SQL).use { st ->
+            st.bind(
+                createArrayOf("text", encoded.keys.toTypedArray()),
+                createArrayOf("text", encoded.values.toTypedArray()),
+                now().toTimestamptz(),
+                key.value,
+            )
+            st.executeUpdate()
+        }
 
     override fun find(key: IdempotencyKey): IdempotencyRecord? = dataSource.connection.use { it.select(key) }
 
@@ -150,6 +186,16 @@ public class PostgresIdempotencyStore(
                    lease_expires_at = NULL,
                    updated_at = ?
              WHERE idempotency_key = ? AND lease_token = ? AND state = '$STATE_IN_PROGRESS'
+        """.trimIndent()
+
+        val RESOLVE_SQL = """
+            UPDATE payment_idempotency_keys
+               SET state = '$STATE_COMPLETED',
+                   result = jsonb_object(?::text[], ?::text[]),
+                   lease_token = NULL,
+                   lease_expires_at = NULL,
+                   updated_at = ?
+             WHERE idempotency_key = ? AND state = '$STATE_IN_PROGRESS'
         """.trimIndent()
 
         val RELEASE_SQL = """

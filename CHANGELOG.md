@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Processor webhooks**: `WebhookHandler` verifies HMAC-SHA256 signatures (replay window, rotating secrets),
+  deduplicates events and resolves unknown outcomes and route pins, tolerating late and out-of-order delivery. Adds
+  `ResolvableIdempotencyStore` (implemented by both stores; `IdempotencyStore` is unchanged), `WebhookEventStore` with
+  in-memory and Postgres implementations (migration `V4__create_payment_webhook_events.sql`), `MockWebhookCodec`, and
+  the `resolvableStoreContract` and `webhookEventStoreContract` test fixtures.
 - **Shared routing state**: `PostgresRoutePins` and `PostgresAttemptLedger` in `payments-idempotency-postgres` (migration
   `V3__create_payment_routing_state.sql`, `PostgresRoutingSchema`) so processor pins and the reattempt allowance are the
   same on every instance. Adds `AdmissionPolicy` and `HardDeclineCodes` to `payments-core`, and the `routePinsContract`
