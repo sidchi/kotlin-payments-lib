@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Refunds and voids**: `RefundService` reverses a charge idempotently, as a void before settlement and a refund after
+  it, and a `RefundLedger` keeps succeeded plus pending reversals within the charged amount (`InMemoryRefundLedger`, and
+  `PostgresRefundLedger` with migration `V5__create_payment_reversals.sql`). Adds the `ReversalGateway` adapter
+  interface, `MockReversalProcessor` and the `refundLedgerContract` test fixture.
 - **Processor webhooks**: `WebhookHandler` verifies HMAC-SHA256 signatures (replay window, rotating secrets),
   deduplicates events and resolves unknown outcomes and route pins, tolerating late and out-of-order delivery. Adds
   `ResolvableIdempotencyStore` (implemented by both stores; `IdempotencyStore` is unchanged), `WebhookEventStore` with

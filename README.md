@@ -561,6 +561,37 @@ Not covered: a webhook doesn't update the reattempt ledger, and `MockWebhookCode
 approval recorded from a webhook has no `settlementConversion`. Apply `V4__create_payment_webhook_events.sql` (or
 `PostgresWebhookSchema.create(dataSource)` in tests) for the Postgres event store.
 
+## Refunds and voids
+
+`io.github.sidchi.payments.refund` gives money back without giving it back twice.
+
+```kotlin
+val service = RefundService(listOf(meridianRefunds), PostgresRefundLedger(dataSource))
+val charge = OriginalCharge.of(meridian.processorId, approval)
+
+when (val outcome = service.reverse(ReversalRequest(IdempotencyKey("cancel_8841"), charge))) {
+    is ReversalOutcome.Succeeded -> receipt(outcome.record.type, outcome.record.amount)   // VOID or REFUND
+    is ReversalOutcome.Rejected -> explain(outcome.reason)
+    is ReversalOutcome.Unresolved -> retrySameRequestAfter(outcome.record.leaseExpiresAt)
+    is ReversalOutcome.InProgress -> retrySameRequestAfter(outcome.retryAfter)
+    is ReversalOutcome.NotAttempted -> retryLater()
+    ReversalOutcome.KeyReused -> unprocessable("Idempotency key reused")
+}
+```
+
+| Concern | How it is handled |
+|---|---|
+| Over-refunding | The amount is reserved before it is sent. Succeeded plus pending reversals never exceed the charge, across instances (`SELECT ... FOR UPDATE` on the charge's row). |
+| Void or refund | Unsettled and the whole charge, with nothing else reserved: void. Settled: refund. A partial refund of an unsettled charge is `NOT_SETTLED`. |
+| Settlement batch closes mid-call | A void answered `ALREADY_SETTLED` is switched to a refund under a different processor key. The new type is stored first. |
+| Timeout or dropped connection | The amount stays reserved. A retry of the same request looks the reversal up, then resends the same processor key. |
+| 503 or 429 | A first attempt returns its reservation. After a takeover it does not, since the earlier send may have arrived. |
+| Stalled worker | Leases and attempt numbers stop an old holder from freeing what a newer one holds. |
+
+Limits to know about: an `Unresolved` reversal holds its amount until the same request is sent again, so callers must
+persist and retry them. Refunds are in the presentment currency; the FX difference against the original settlement is
+not tracked. Real adapters need a processor that honours idempotency keys on voids and refunds.
+
 ## Durable retry scheduler
 
 `RetryEngine` returns `RetryOutcome.Scheduled` when the next attempt is days away (insufficient funds: try again in
@@ -645,8 +676,8 @@ same load saturates the service. Method, full results and their limits are in
 
 | Module          | Purpose                                                        |
 |-----------------|----------------------------------------------------------------|
-| `payments-core` | Domain model, FX, idempotency, gateway abstraction and mock processors, processor webhooks, blocking and suspending retry engines, processor fallback and circuit breakers, Account Updater simulator, `PaymentEvent` observer SPI (only runtime dependency: `kotlinx-coroutines-core`) |
-| `payments-idempotency-postgres` | `PostgresIdempotencyStore`, `PostgresRetryJobStore`, routing state and `PostgresWebhookEventStore` + schema migrations (`db/migration/V1__...` to `V4__...`); plain JDBC, bring your own driver and pool |
+| `payments-core` | Domain model, FX, idempotency, gateway abstraction and mock processors, processor webhooks, refunds and voids, blocking and suspending retry engines, processor fallback and circuit breakers, Account Updater simulator, `PaymentEvent` observer SPI (only runtime dependency: `kotlinx-coroutines-core`) |
+| `payments-idempotency-postgres` | `PostgresIdempotencyStore`, `PostgresRetryJobStore`, routing state, `PostgresWebhookEventStore` and `PostgresRefundLedger` + schema migrations (`db/migration/V1__...` to `V5__...`); plain JDBC, bring your own driver and pool |
 | `payments-observability` | `MicrometerPaymentObserver` and `LoggingPaymentObserver` (depends on `micrometer-core` and `slf4j-api`; bring your own registry and logging backend) |
 | `payments-examples` | Runnable usage examples (router cascade, idempotent replay, dunning, FX), tested in CI; not published |
 | `payments-sample-service` | Sample Ktor service used as the load-test target; not part of the library |
